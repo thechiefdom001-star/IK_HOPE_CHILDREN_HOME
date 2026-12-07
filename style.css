@@ -440,6 +440,14 @@ h1, h2, h3, h4, h5, h6 {
   transform: translateY(-1px);
 }
 
+.pwa-install-button {
+  width: 100%;
+}
+
+.login-install-button {
+  margin-top: 14px;
+}
+
 .btn-accent {
   background: var(--accent);
   color: #fff;

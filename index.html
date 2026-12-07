@@ -8,12 +8,18 @@
   <!-- SEO & Accessibility Metadata -->
   <meta name="description" content="State of the art cloud-connected Orphanage logistics, schooling, clinic, food planning, and donation auditing database engine.">
   <meta name="theme-color" content="#0d1527">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   
   <!-- Stylesheets -->
   <link rel="stylesheet" href="style.css">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
   
   <!-- Chart.js for Gorgeous Interactive Visualizations -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
+  <script src="pwa.js" defer></script>
 </head>
 <body>
   <!-- Loading Animation Screen -->
@@ -32,6 +38,7 @@
         <div class="logo-icon">♥️</div>
         <h2>OrphanCare Cloud</h2>
         <p>Premium Logistical Auditing Platform</p>
+        <button type="button" class="btn btn-secondary pwa-install-button login-install-button" data-pwa-button>Install app</button>
       </div>
       
       <!-- Login & Sign-Up Tabs Header -->
@@ -194,6 +201,8 @@
           </svg>
           <span>Visual Theme</span>
         </button>
+
+        <button type="button" class="btn btn-secondary pwa-install-button" data-pwa-button>Install app</button>
         
         <button id="logout-btn" class="logout-btn" title="Sign out of Current Role">
           <svg viewBox="0 0 24 24" style="width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:2"><path d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
