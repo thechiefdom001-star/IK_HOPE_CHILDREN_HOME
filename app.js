@@ -20,6 +20,7 @@ let state = {
    pendingChildPortraitDataUrl: '',
    adminOtpEmail: 'theesquire2020@gmail.com',
    currentReportCardId: null,
+   budgetAllocations: [],
    printProfile: {
     logo: '❤',
     name: 'OrphanCare Children Home',
@@ -36,9 +37,18 @@ let state = {
     'USD': 0.0078,
     'EUR': 0.0072,
     'GBP': 0.0062,
+    'CHF': 0.0066,
+    'GIP': 0.0062,
+    'KYD': 0.0065,
+    'CAD': 0.0111,
+    'AUD': 0.0119,
     'UGX': 29.5,
     'TZS': 19.8
   },
+  exchangeRateUpdatedAt: null,
+  exchangeRateFetchedAt: 0,
+  exchangeRateRefreshTimer: null,
+  exchangeRateLoading: false,
   
   // Session management
   sessionStartTime: null,
@@ -75,6 +85,10 @@ const DEFAULT_PRINT_PROFILE = {
 
 const DB_CACHE_KEY = 'oms_db_cache_v1';
 const DB_CACHE_TTL_MS = 5 * 60 * 1000;
+const EXCHANGE_RATE_API_URL = 'https://open.er-api.com/v6/latest/KES';
+const EXCHANGE_RATE_CACHE_KEY = 'oms_exchange_rates_cache_v1';
+const EXCHANGE_RATE_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const EXCHANGE_RATE_REQUEST_TIMEOUT_MS = 12000;
 const ROYAL_PINK = '#e75480';
 const EMPTY_DB = {
   children: [],
@@ -215,6 +229,10 @@ function updateAllLogos() {
   if (sidebarName) {
     sidebarName.innerText = nameValue;
   }
+
+  if (typeof window.updatePwaBranding === 'function') {
+    window.updatePwaBranding(state.printProfile);
+  }
 }
 
 function getCurrentPrintProfile() {
@@ -255,19 +273,29 @@ function setPrintProfileInputs(profile) {
 function formatCurrency(amount, targetCurrency = null) {
   const numericAmount = parseFloat(amount) || 0;
   const currency = targetCurrency || state.displayCurrency;
-  const rate = state.exchangeRates[currency] || 1;
-  const convertedAmount = (numericAmount * rate).toFixed(2);
-  
-  const symbols = {
-    'KES': 'KSh',
-    'USD': '$',
-    'EUR': '€',
-    'GBP': '£',
-    'UGX': 'UGX',
-    'TZS': 'TZS'
-  };
-  
-  return `${symbols[currency] || currency} ${convertedAmount}`;
+  const rate = Number(state.exchangeRates[currency]);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return `KES ${new Intl.NumberFormat('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(numericAmount)}`;
+  }
+  const convertedAmount = numericAmount * rate;
+  try {
+    const currencyLocales = {
+      KES: 'en-KE',
+      USD: 'en-US',
+      GBP: 'en-GB',
+      GIP: 'en-GI',
+      EUR: 'en-IE',
+      CHF: 'de-CH',
+      KYD: 'en-KY'
+    };
+    return new Intl.NumberFormat(currencyLocales[currency] || 'en', {
+      style: 'currency',
+      currency,
+      currencyDisplay: 'symbol'
+    }).format(convertedAmount);
+  } catch (error) {
+    return `${currency} ${convertedAmount.toFixed(2)}`;
+  }
 }
 
 function convertCurrency(amount, fromCurrency, toCurrency) {
@@ -279,14 +307,156 @@ function convertCurrency(amount, fromCurrency, toCurrency) {
 }
 
 function updateExchangeRate(currency, rate) {
-  state.exchangeRates[currency] = parseFloat(rate);
+  const parsedRate = Number(rate);
+  if (!/^[A-Z]{3}$/.test(currency) || !Number.isFinite(parsedRate) || parsedRate <= 0) {
+    throw new Error(`Invalid exchange rate for ${currency}.`);
+  }
+  state.exchangeRates[currency] = parsedRate;
   localStorage.setItem('oms_exchange_rates', JSON.stringify(state.exchangeRates));
 }
 
+function isValidExchangeRateMap(rates) {
+  return rates && typeof rates === 'object' &&
+    Number(rates.KES) === 1 &&
+    Object.keys(rates).some(code => /^[A-Z]{3}$/.test(code) && Number.isFinite(Number(rates[code])) && Number(rates[code]) > 0);
+}
+
+function loadExchangeRateCache() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(EXCHANGE_RATE_CACHE_KEY) || 'null');
+    if (cached && isValidExchangeRateMap(cached.rates)) {
+      state.exchangeRates = { ...state.exchangeRates, ...cached.rates };
+      state.exchangeRateUpdatedAt = cached.updatedAt || null;
+      state.exchangeRateFetchedAt = Number(cached.fetchedAt) || 0;
+      return true;
+    }
+  } catch (error) {
+    console.warn('Unable to read saved exchange rates:', error);
+  }
+  return false;
+}
+
+function syncCurrencySelectors() {
+  const selectors = [
+    document.getElementById('navbar-currency-select'),
+    document.getElementById('settings-display-currency')
+  ].filter(Boolean);
+  const codes = Object.keys(state.exchangeRates)
+    .filter(code => /^[A-Z]{3}$/.test(code) && Number.isFinite(Number(state.exchangeRates[code])) && Number(state.exchangeRates[code]) > 0)
+    .sort((a, b) => a === 'KES' ? -1 : b === 'KES' ? 1 : a.localeCompare(b));
+  if (!codes.includes(state.displayCurrency)) {
+    state.displayCurrency = 'KES';
+    localStorage.setItem('oms_display_currency', 'KES');
+  }
+  let currencyNames;
+  try {
+    currencyNames = new Intl.DisplayNames(['en'], { type: 'currency' });
+  } catch (error) {
+    currencyNames = null;
+  }
+
+  selectors.forEach(select => {
+    const currentValue = state.displayCurrency;
+    select.replaceChildren();
+    codes.forEach(code => {
+      const option = document.createElement('option');
+      option.value = code;
+      const name = currencyNames ? currencyNames.of(code) : code;
+      option.textContent = `${code} — ${name || code}`;
+      select.appendChild(option);
+    });
+    select.value = codes.includes(currentValue) ? currentValue : 'KES';
+  });
+}
+
+function updateExchangeRateStatus(message) {
+  const topStatus = document.getElementById('currency-rate-status');
+  const settingsStatus = document.getElementById('settings-currency-rate-status');
+  if (topStatus) {
+    topStatus.textContent = message;
+    topStatus.title = `Exchange rates are supplied by ExchangeRate-API. Base currency: KES. ${message}`;
+  }
+  if (settingsStatus) settingsStatus.textContent = message;
+}
+
+function formatRateUpdateTime(timestamp) {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString();
+}
+
+async function refreshExchangeRates(force = false) {
+  if (!force && state.exchangeRateFetchedAt && Date.now() - state.exchangeRateFetchedAt < EXCHANGE_RATE_REFRESH_INTERVAL_MS) {
+    const savedTime = formatRateUpdateTime(state.exchangeRateUpdatedAt);
+    updateExchangeRateStatus(savedTime ? `Rates updated ${savedTime} · saved` : 'Using saved exchange rates');
+    return;
+  }
+  if (state.exchangeRateLoading) return;
+
+  state.exchangeRateLoading = true;
+  updateExchangeRateStatus('Updating exchange rates…');
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), EXCHANGE_RATE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(EXCHANGE_RATE_API_URL, { signal: controller.signal, cache: 'no-store' });
+    if (!response.ok) throw new Error(`Rate service returned HTTP ${response.status}.`);
+    const data = await response.json();
+    if (!data || data.result !== 'success' || data.base_code !== 'KES' || !isValidExchangeRateMap(data.rates)) {
+      throw new Error('Rate service returned an invalid KES exchange-rate payload.');
+    }
+
+    const validRates = {};
+    Object.keys(data.rates).forEach(code => {
+      const rate = Number(data.rates[code]);
+      if (/^[A-Z]{3}$/.test(code) && Number.isFinite(rate) && rate > 0) validRates[code] = rate;
+    });
+    if (!validRates.KES || Object.keys(validRates).length < 20) {
+      throw new Error('Rate service returned too few supported currencies.');
+    }
+
+    const previousRates = state.exchangeRates;
+    state.exchangeRates = validRates;
+    state.exchangeRateUpdatedAt = data.time_last_update_unix
+      ? new Date(Number(data.time_last_update_unix) * 1000).toISOString()
+      : new Date().toISOString();
+    state.exchangeRateFetchedAt = Date.now();
+    localStorage.setItem('oms_exchange_rates', JSON.stringify(validRates));
+    localStorage.setItem(EXCHANGE_RATE_CACHE_KEY, JSON.stringify({
+      rates: validRates,
+      updatedAt: state.exchangeRateUpdatedAt,
+      fetchedAt: state.exchangeRateFetchedAt
+    }));
+    syncCurrencySelectors();
+    const updatedTime = formatRateUpdateTime(state.exchangeRateUpdatedAt);
+    updateExchangeRateStatus(`Rates updated ${updatedTime}`);
+
+    if (state.currentUser && JSON.stringify(previousRates) !== JSON.stringify(validRates)) {
+      renderActiveTab();
+    }
+  } catch (error) {
+    console.warn('Unable to refresh exchange rates:', error);
+    const savedTime = formatRateUpdateTime(state.exchangeRateUpdatedAt);
+    const fallbackMessage = savedTime
+      ? `Live update unavailable · saved rates from ${savedTime}`
+      : 'Live update unavailable · estimated offline rates';
+    updateExchangeRateStatus(fallbackMessage);
+  } finally {
+    window.clearTimeout(timeout);
+    state.exchangeRateLoading = false;
+  }
+}
+
 function setDisplayCurrency(currency) {
+  if (!Object.prototype.hasOwnProperty.call(state.exchangeRates, currency)) {
+    showToast(`Exchange rate for ${currency} is not available yet.`, 'warning');
+    return;
+  }
   state.displayCurrency = currency;
   localStorage.setItem('oms_display_currency', currency);
-  renderActiveTab(); // Re-render to show new currency
+  syncCurrencySelectors();
+  if (state.currentUser) saveSession();
+  renderActiveTab();
 }
 
 /** App_Settings sheet rows use columns: key, value */
@@ -311,12 +481,6 @@ function collectAppSettingsFromForm() {
     state.displayCurrency = displayCurrencyEl.value || state.displayCurrency;
   }
 
-  state.exchangeRates.USD = parseFloat(document.getElementById('rate-usd')?.value) || state.exchangeRates.USD;
-  state.exchangeRates.EUR = parseFloat(document.getElementById('rate-eur')?.value) || state.exchangeRates.EUR;
-  state.exchangeRates.GBP = parseFloat(document.getElementById('rate-gbp')?.value) || state.exchangeRates.GBP;
-  state.exchangeRates.UGX = parseFloat(document.getElementById('rate-ugx')?.value) || state.exchangeRates.UGX;
-  state.exchangeRates.TZS = parseFloat(document.getElementById('rate-tzs')?.value) || state.exchangeRates.TZS;
-
   const logo = (document.getElementById('settings-print-logo')?.value || '').trim() || DEFAULT_PRINT_PROFILE.logo;
   const name = (document.getElementById('settings-print-name')?.value || '').trim();
   const address = (document.getElementById('settings-print-address')?.value || '').trim();
@@ -339,17 +503,7 @@ function syncSettingsUiFromState() {
 
   const currencySelect = document.getElementById('settings-display-currency');
   if (currencySelect) currencySelect.value = state.displayCurrency || 'KES';
-
-  const rateUsd = document.getElementById('rate-usd');
-  const rateEur = document.getElementById('rate-eur');
-  const rateGbp = document.getElementById('rate-gbp');
-  const rateUgx = document.getElementById('rate-ugx');
-  const rateTzs = document.getElementById('rate-tzs');
-  if (rateUsd) rateUsd.value = state.exchangeRates.USD;
-  if (rateEur) rateEur.value = state.exchangeRates.EUR;
-  if (rateGbp) rateGbp.value = state.exchangeRates.GBP;
-  if (rateUgx) rateUgx.value = state.exchangeRates.UGX;
-  if (rateTzs) rateTzs.value = state.exchangeRates.TZS;
+  syncCurrencySelectors();
 
   const primary = localStorage.getItem('oms_theme_primary') || '#0d9488';
   const secondary = localStorage.getItem('oms_theme_secondary') || '#2563eb';
@@ -395,8 +549,6 @@ async function saveAllAppSettingsToSheet() {
 
   const settingsRecords = [
     makeAppSetting('google_sheets_url', state.googleSheetsUrl),
-    makeAppSetting('display_currency', state.displayCurrency),
-    makeAppSetting('exchange_rates', JSON.stringify(state.exchangeRates)),
     makeAppSetting('theme_primary', collected.primaryColor),
     makeAppSetting('theme_secondary', collected.secondaryColor),
     makeAppSetting('print_profile_json', JSON.stringify(getCurrentPrintProfile())),
@@ -445,6 +597,21 @@ document.addEventListener('DOMContentLoaded', () => {
   initApp();
 });
 
+const navbarCurrencySelect = document.getElementById('navbar-currency-select');
+if (navbarCurrencySelect) {
+  navbarCurrencySelect.addEventListener('change', event => setDisplayCurrency(event.target.value));
+}
+const refreshRatesButton = document.getElementById('refresh-currency-rates-btn');
+if (refreshRatesButton) {
+  refreshRatesButton.addEventListener('click', () => refreshExchangeRates(true));
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden &&
+      (!state.exchangeRateFetchedAt || Date.now() - state.exchangeRateFetchedAt >= EXCHANGE_RATE_REFRESH_INTERVAL_MS)) {
+    refreshExchangeRates(true);
+  }
+});
+
 function initApp() {
    // Hardcoded cloud endpoint
    state.googleSheetsUrl = DEFAULT_GOOGLE_SHEETS_URL;
@@ -469,6 +636,21 @@ function initApp() {
        console.warn('Failed to parse saved print identity profile');
      }
    }
+   const savedBudgetAllocations = localStorage.getItem('oms_budget_allocations');
+   if (savedBudgetAllocations) {
+     try {
+       const parsedBudgets = JSON.parse(savedBudgetAllocations);
+       if (Array.isArray(parsedBudgets)) {
+         state.budgetAllocations = parsedBudgets.filter(budget =>
+           budget && typeof budget.category === 'string' &&
+           typeof budget.period === 'string' &&
+           Number.isFinite(Number(budget.amount))
+         );
+       }
+     } catch (e) {
+       console.warn('Failed to parse saved budget allocations');
+     }
+   }
    setPrintProfileInputs(getCurrentPrintProfile());
    updateAllLogos();
    
@@ -480,11 +662,15 @@ function initApp() {
    const savedRates = localStorage.getItem('oms_exchange_rates');
    if (savedRates) {
      try {
-       state.exchangeRates = JSON.parse(savedRates);
+       const parsedRates = JSON.parse(savedRates);
+       if (isValidExchangeRateMap(parsedRates)) {
+         state.exchangeRates = { ...state.exchangeRates, ...parsedRates };
+       }
      } catch(e) {
        console.warn('Failed to parse saved exchange rates');
      }
    }
+   loadExchangeRateCache();
    
    // Load theme colors
    const savedPrimary = localStorage.getItem('oms_theme_primary') || '#0d9488';
@@ -503,6 +689,14 @@ function initApp() {
    
    // Set up event listeners
    setupEventListeners();
+   syncCurrencySelectors();
+   refreshExchangeRates();
+   if (!state.exchangeRateRefreshTimer) {
+     state.exchangeRateRefreshTimer = window.setInterval(
+       () => refreshExchangeRates(true),
+       EXCHANGE_RATE_REFRESH_INTERVAL_MS
+     );
+   }
    
    // Show login screen FIRST, immediately!
    const startupLoader = document.getElementById('startup-loader');
@@ -834,8 +1028,10 @@ function loadSession() {
       if (sessionData.printProfile && typeof sessionData.printProfile === 'object') {
         state.printProfile = { ...state.printProfile, ...sessionData.printProfile };
       }
-      state.displayCurrency = sessionData.displayCurrency || 'KES';
-      state.exchangeRates = sessionData.exchangeRates || state.exchangeRates;
+      state.displayCurrency = localStorage.getItem('oms_display_currency') || sessionData.displayCurrency || 'KES';
+      if (!state.exchangeRateUpdatedAt && isValidExchangeRateMap(sessionData.exchangeRates)) {
+        state.exchangeRates = { ...state.exchangeRates, ...sessionData.exchangeRates };
+      }
       document.getElementById('settings-url-input').value = state.googleSheetsUrl;
       const adminEmailInput = document.getElementById('settings-admin-otp-email');
       if (adminEmailInput) adminEmailInput.value = state.adminOtpEmail;
@@ -895,29 +1091,18 @@ document.addEventListener('DOMContentLoaded', () => {
 // Currency Settings Functions
 function initCurrencySettings() {
   const displayCurrencySelect = document.getElementById('settings-display-currency');
+  syncCurrencySelectors();
   if (displayCurrencySelect) {
-    displayCurrencySelect.value = state.displayCurrency;
-    displayCurrencySelect.addEventListener('change', (e) => {
-      state.displayCurrency = e.target.value;
-      saveSession();
-      renderActiveTab();
-    });
+    displayCurrencySelect.addEventListener('change', event => setDisplayCurrency(event.target.value));
   }
-  
-  // Set exchange rate inputs
-  document.getElementById('rate-usd').value = state.exchangeRates.USD;
-  document.getElementById('rate-eur').value = state.exchangeRates.EUR;
-  document.getElementById('rate-gbp').value = state.exchangeRates.GBP;
-  document.getElementById('rate-ugx').value = state.exchangeRates.UGX;
-  document.getElementById('rate-tzs').value = state.exchangeRates.TZS;
+  const updatedTime = formatRateUpdateTime(state.exchangeRateUpdatedAt);
+  updateExchangeRateStatus(updatedTime ? `Rates last updated ${updatedTime}.` : 'Refreshing rates automatically when online.');
 }
 
-async function saveCurrencySettings() {
-  collectAppSettingsFromForm();
-  persistAppSettingsLocally();
-  await cloudSaveRecord('App_Settings', makeAppSetting('display_currency', state.displayCurrency), 'key');
-  await cloudSaveRecord('App_Settings', makeAppSetting('exchange_rates', JSON.stringify(state.exchangeRates)), 'key');
-  showToast('Currency settings saved to sheet!', 'success');
+function saveCurrencySettings() {
+  const selectedCurrency = document.getElementById('settings-display-currency')?.value || state.displayCurrency;
+  setDisplayCurrency(selectedCurrency);
+  showToast(`Your currency preference is saved on this browser (${selectedCurrency}).`, 'success');
   renderActiveTab();
 }
 
@@ -932,9 +1117,9 @@ function applyRoleBasedVisibility() {
     
     // Define tab permissions
     const permissions = {
-      'Admin': ['dashboard', 'home', 'food', 'school', 'medical', 'finances', 'donors', 'documents', 'settings'],
-      'Staff': ['dashboard', 'home', 'food', 'school', 'medical'],
-      'Donor-Viewer': ['dashboard', 'food', 'donors']
+      'Admin': ['dashboard', 'home', 'food', 'school', 'medical', 'finances', 'donors', 'website', 'documents', 'settings'],
+      'Staff': ['dashboard', 'home', 'food', 'school', 'medical', 'website'],
+      'Donor-Viewer': ['dashboard', 'food', 'donors', 'website']
     };
     
     const allowedTabs = permissions[role] || ['dashboard', 'food', 'donors'];
@@ -1280,18 +1465,20 @@ function applySheetSettings() {
   }
 
   const sheetCurrency = settings.display_currency || settings.currency || settings.DisplayCurrency;
-  if (sheetCurrency) {
+  if (sheetCurrency && !localStorage.getItem('oms_display_currency')) {
     state.displayCurrency = sheetCurrency.toString();
     localStorage.setItem('oms_display_currency', state.displayCurrency);
+    syncCurrencySelectors();
   }
 
   const ratesJson = settings.exchange_rates || settings.ExchangeRates;
-  if (ratesJson) {
+  if (ratesJson && !state.exchangeRateUpdatedAt && !localStorage.getItem(EXCHANGE_RATE_CACHE_KEY)) {
     try {
       const parsed = typeof ratesJson === 'string' ? JSON.parse(ratesJson) : ratesJson;
-      if (parsed && typeof parsed === 'object') {
+      if (isValidExchangeRateMap(parsed)) {
         state.exchangeRates = { ...state.exchangeRates, ...parsed };
         localStorage.setItem('oms_exchange_rates', JSON.stringify(state.exchangeRates));
+        syncCurrencySelectors();
       }
     } catch (err) {
       console.warn('Invalid exchange_rates data from sheet', err);
@@ -1312,6 +1499,24 @@ function applySheetSettings() {
     localStorage.setItem('oms_admin_otp_email', state.adminOtpEmail);
     const adminEmailInput = document.getElementById('settings-admin-otp-email');
     if (adminEmailInput) adminEmailInput.value = state.adminOtpEmail;
+  }
+
+  if (settings.budget_allocations_json) {
+    try {
+      const parsedBudgets = typeof settings.budget_allocations_json === 'string'
+        ? JSON.parse(settings.budget_allocations_json)
+        : settings.budget_allocations_json;
+      if (Array.isArray(parsedBudgets)) {
+        state.budgetAllocations = parsedBudgets.filter(budget =>
+          budget && typeof budget.category === 'string' &&
+          typeof budget.period === 'string' &&
+          Number.isFinite(Number(budget.amount))
+        );
+        localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
+      }
+    } catch (err) {
+      console.warn('Invalid budget_allocations_json data from sheet', err);
+    }
   }
 
   const printProfileUpdates = {};
@@ -1614,6 +1819,18 @@ function setupEventListeners() {
   if (documentFileInput) {
     documentFileInput.addEventListener('change', handleDocumentFileChange);
   }
+
+  const saveBudgetBtn = document.getElementById('save-budget-btn');
+  if (saveBudgetBtn) saveBudgetBtn.addEventListener('click', saveBudgetAllocation);
+  ['budget-report-period', 'donor-budget-period'].forEach(id => {
+    const periodInput = document.getElementById(id);
+    if (periodInput) {
+      periodInput.addEventListener('change', () => {
+        renderFinanceReports();
+        renderDonorBudgets();
+      });
+    }
+  });
   
   // Color Picker Change Listeners (visual preview update)
   const primaryInput = document.getElementById('settings-primary-color');
@@ -1761,7 +1978,7 @@ function printTableById(tableId) {
         <div class="stamp">AUTHORIZED</div>
         ${printableTable.outerHTML}
         <div class="footer">
-          OrphanCare Children Home Management System • Confidential Report • Generated on ${now.toLocaleDateString()}
+          ${profile.name} • Confidential Report • Generated on ${now.toLocaleDateString()}
         </div>
       </body>
     </html>
@@ -1817,6 +2034,7 @@ function renderActiveTab() {
     'medical': { title: 'Medical Clinic & Logs', desc: 'Dispense medicine, manage health files, and schedule vaccines' },
     'finances': { title: 'Financial Treasury', desc: 'Record donations, ledger expenditures, and print auditing bills' },
     'donors': { title: 'Transparency & Donors', desc: 'Impact ratios, public transparent feeds, and tax-receipt generation' },
+    'website': { title: 'IK Hope Center Website', desc: 'Visit the public website without leaving the application' },
     'documents': { title: 'Documents Vault', desc: 'Upload PDFs, images, photo gallery entries, and document URLs stored in the cloud' },
     'settings': { title: 'Database & Settings', desc: 'Configure cloud Apps Script endpoint and manage security credentials' }
   };
@@ -2187,13 +2405,21 @@ function renderDashboardCharts() {
           legend: {
             position: 'bottom',
             labels: { color: textMain, boxWidth: 12, padding: 10 }
+          },
+          tooltip: {
+            callbacks: {
+              label: context => `${context.dataset.label}: ${formatCurrency(context.parsed.y)}`
+            }
           }
         },
         scales: {
           y: {
             beginAtZero: true,
             grid: { color: 'rgba(100, 110, 140, 0.1)' },
-            ticks: { color: textMuted }
+            ticks: {
+              color: textMuted,
+              callback: value => formatCurrency(value)
+            }
           },
           x: {
             grid: { display: false },
@@ -4120,41 +4346,198 @@ function renderFinanceLedger() {
 
 function renderFinanceReports() {
   const container = document.getElementById('budget-report-container');
-  container.innerHTML = '';
-  
-  // Group operational expenses dynamically
+  const list = document.getElementById('budget-report-list');
+  const periodInput = document.getElementById('budget-report-period');
+  const editor = document.getElementById('budget-editor-panel');
+  if (!container || !list || !periodInput) return;
+  if (!periodInput.value) periodInput.value = getCurrentBudgetPeriod();
+  if (editor) editor.style.display = state.currentUser && state.currentUser.role === 'Admin' ? 'flex' : 'none';
+
+  const period = periodInput.value;
+  const budgetPeriodInput = document.getElementById('budget-period');
+  if (budgetPeriodInput) budgetPeriodInput.value = period;
   const categories = {};
   state.db.finances.forEach(f => {
-    if (f.type === 'Expense') {
-      categories[f.category] = (categories[f.category] || 0) + parseFloat(f.amount || 0);
+    if (f.type === 'Expense' && String(f.date || '').slice(0, 7) === period) {
+      const category = String(f.category || 'Uncategorized');
+      categories[category] = (categories[category] || 0) + parseFloat(f.amount || 0);
     }
   });
-  
-  // Hardcode static budget limits for visual budget vs actual auditing
-  const budgetLimits = {
-    'Food': 5000,
-    'School Fees': 8000,
-    'Medical': 3000,
-    'Utilities': 2000,
-    'Staff Salaries': 10000
-  };
-  
-  for (let cat in budgetLimits) {
-    const actual = categories[cat] || 0;
-    const limit = budgetLimits[cat];
-    const percentage = Math.min(100, Math.round((actual / limit) * 100));
-    
-    container.innerHTML += `
-      <div class="nutrition-item">
-        <div class="nutrition-item-header">
-          <span>${cat}</span>
-          <span class="value">${formatCurrency(actual)} / ${formatCurrency(limit)} (${percentage}%)</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" style="width: ${percentage}%; background: ${percentage > 90 ? 'var(--danger)' : 'var(--primary)'}"></div>
-        </div>
-      </div>
-    `;
+  const budgets = state.budgetAllocations.filter(budget => budget.period === period);
+  list.innerHTML = renderBudgetAllocationRows(budgets, categories, state.currentUser && state.currentUser.role === 'Admin');
+  applyRoleBasedVisibility();
+}
+
+function getCurrentBudgetPeriod() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function renderBudgetAllocationRows(budgets, actuals, allowEdit) {
+  if (!budgets.length) {
+    return '<p class="budget-empty-state">No budget has been published for this month yet.</p>';
+  }
+
+  return `<div class="budget-table-wrap"><table class="app-table budget-table">
+    <thead><tr><th>Category</th><th>Budget</th><th>Spent</th><th>Remaining</th><th>Progress</th><th>Purpose</th>${allowEdit ? '<th>Admin</th>' : ''}</tr></thead>
+    <tbody>${budgets.map(budget => {
+      const amount = Number(budget.amount) || 0;
+      const actual = Number(actuals[budget.category]) || 0;
+      const percentage = amount > 0 ? Math.round((actual / amount) * 100) : 0;
+      const remaining = amount - actual;
+      const index = state.budgetAllocations.indexOf(budget);
+      return `<tr>
+        <td><strong>${escapeHtml(budget.category)}</strong></td>
+        <td>${formatCurrency(amount)}</td>
+        <td>${formatCurrency(actual)}</td>
+        <td>${formatCurrency(remaining)}</td>
+        <td><div class="budget-progress-label">${percentage}%</div><div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.max(0, percentage))}%;background:${percentage > 100 ? 'var(--danger)' : 'var(--primary)'}"></div></div></td>
+        <td>${escapeHtml(budget.notes || '')}</td>
+        ${allowEdit ? `<td><button class="btn btn-danger btn-icon-only" type="button" aria-label="Remove ${escapeHtml(budget.category)} budget" onclick="removeBudgetAllocation(${index})">Remove</button></td>` : ''}
+      </tr>`;
+    }).join('')}</tbody>
+  </table></div>`;
+}
+
+async function saveBudgetAllocation() {
+  if (!state.currentUser || state.currentUser.role !== 'Admin') {
+    showToast('Only administrators can change budget allocations.', 'warning');
+    return;
+  }
+  const category = (document.getElementById('budget-category').value || '').trim();
+  const amount = Number(document.getElementById('budget-amount').value);
+  const period = document.getElementById('budget-period').value;
+  const notes = (document.getElementById('budget-notes').value || '').trim();
+  if (!category || !period || !Number.isFinite(amount) || amount <= 0) {
+    showToast('Enter a category, month, and budget amount greater than zero.', 'warning');
+    return;
+  }
+
+  const existingIndex = state.budgetAllocations.findIndex(budget =>
+    budget.category.toLowerCase() === category.toLowerCase() && budget.period === period
+  );
+  const allocation = { category, amount, period, notes };
+  if (existingIndex >= 0) state.budgetAllocations[existingIndex] = allocation;
+  else state.budgetAllocations.push(allocation);
+
+  localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
+  await cloudBulkSaveRecords('App_Settings', [
+    makeAppSetting('budget_allocations_json', JSON.stringify(state.budgetAllocations))
+  ], 'key');
+  renderFinanceReports();
+  renderDonorBudgets();
+}
+
+async function removeBudgetAllocation(index) {
+  if (!state.currentUser || state.currentUser.role !== 'Admin') {
+    showToast('Only administrators can change budget allocations.', 'warning');
+    return;
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= state.budgetAllocations.length) return;
+  state.budgetAllocations.splice(index, 1);
+  localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
+  await cloudBulkSaveRecords('App_Settings', [
+    makeAppSetting('budget_allocations_json', JSON.stringify(state.budgetAllocations))
+  ], 'key');
+  renderFinanceReports();
+  renderDonorBudgets();
+}
+
+function renderDonorBudgets() {
+  const list = document.getElementById('donor-budget-list');
+  const periodInput = document.getElementById('donor-budget-period');
+  if (!list || !periodInput) return;
+  if (!periodInput.value) periodInput.value = getCurrentBudgetPeriod();
+  const period = periodInput.value;
+  const actuals = {};
+  state.db.finances.forEach(finance => {
+    if (finance.type === 'Expense' && String(finance.date || '').slice(0, 7) === period) {
+      const category = String(finance.category || 'Uncategorized');
+      actuals[category] = (actuals[category] || 0) + (Number(finance.amount) || 0);
+    }
+  });
+  const budgets = state.budgetAllocations.filter(budget => budget.period === period);
+  list.innerHTML = renderBudgetAllocationRows(budgets, actuals, false);
+}
+
+function getBudgetReportText(period) {
+  const profile = getCurrentPrintProfile();
+  const selectedBudgets = state.budgetAllocations.filter(budget => budget.period === period);
+  if (!selectedBudgets.length) return '';
+  const actuals = {};
+  state.db.finances.forEach(finance => {
+    if (finance.type === 'Expense' && String(finance.date || '').slice(0, 7) === period) {
+      const category = String(finance.category || 'Uncategorized');
+      actuals[category] = (actuals[category] || 0) + (Number(finance.amount) || 0);
+    }
+  });
+  const lines = selectedBudgets.map(budget =>
+    `${budget.category}: Budget ${formatCurrency(budget.amount)}, spent ${formatCurrency(actuals[budget.category] || 0)}`
+  );
+  return `${profile.name} — Children’s Home Budget (${period})\n${lines.join('\n')}`;
+}
+
+function getSelectedBudgetPeriod(inputId) {
+  const input = document.getElementById(inputId || 'budget-report-period');
+  return input && input.value ? input.value : getCurrentBudgetPeriod();
+}
+
+function printBudgetReport(inputId = 'budget-report-period') {
+  const period = getSelectedBudgetPeriod(inputId);
+  const profile = getCurrentPrintProfile();
+  const budgets = state.budgetAllocations.filter(budget => budget.period === period);
+  if (!budgets.length) {
+    showToast('There is no budget to print for the selected month.', 'warning');
+    return;
+  }
+  const actuals = {};
+  state.db.finances.forEach(finance => {
+    if (finance.type === 'Expense' && String(finance.date || '').slice(0, 7) === period) {
+      const category = String(finance.category || 'Uncategorized');
+      actuals[category] = (actuals[category] || 0) + (Number(finance.amount) || 0);
+    }
+  });
+  const printWindow = window.open('', '_blank', 'width=1000,height=800');
+  if (!printWindow) {
+    showToast('Allow popups to print the budget.', 'warning');
+    return;
+  }
+  const rows = budgets.map(budget => `<tr>
+    <td>${escapeHtml(budget.category)}</td>
+    <td>${formatCurrency(budget.amount)}</td>
+    <td>${formatCurrency(actuals[budget.category] || 0)}</td>
+    <td>${escapeHtml(budget.notes || '')}</td>
+  </tr>`).join('');
+  printWindow.document.write(`<html><head><title>Children’s Home Budget ${period}</title>
+    <style>body{font:14px Arial,sans-serif;color:#111;margin:30px}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid #0d9488;padding-bottom:14px}.brand img{max-width:100px;max-height:80px;object-fit:contain}.brand h1{margin:0}.brand p{margin:4px 0;color:#475569}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.footer{margin-top:24px;color:#64748b;font-size:12px}</style>
+    </head><body><header class="brand">${profile.logoHtml}<div><h1>${escapeHtml(profile.name)}</h1><p>${escapeHtml(profile.address)}</p><p>Tel: ${escapeHtml(profile.phone)} | Email: ${escapeHtml(profile.email)}</p></div></header>
+    <h2>Children’s Home Budget — ${escapeHtml(period)}</h2><table><thead><tr><th>Category</th><th>Budget</th><th>Spent</th><th>Purpose</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="footer">Prepared for donor transparency by ${escapeHtml(profile.name)}.</p></body></html>`);
+  printWindow.document.close();
+  printWindow.focus();
+  printWindow.print();
+}
+
+async function shareBudgetReport(inputId = 'budget-report-period') {
+  const period = getSelectedBudgetPeriod(inputId);
+  const text = getBudgetReportText(period);
+  if (!text) {
+    showToast('There is no budget to share for the selected month.', 'warning');
+    return;
+  }
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: `Children’s Home Budget — ${period}`, text });
+    } else if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast('Budget summary copied. You can now share it with donors.', 'success');
+    } else {
+      throw new Error('Sharing and clipboard access are not available in this browser.');
+    }
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    console.error('Unable to share budget report:', error);
+    showToast(`Could not share budget: ${error.message}`, 'warning');
   }
 }
 
@@ -4364,6 +4747,7 @@ function renderDonorsTab() {
   document.getElementById('donor-metric-total-children').innerText = totalKids;
   document.getElementById('donor-metric-meals').innerText = mealsThisMonth.toLocaleString();
   document.getElementById('donor-metric-attendance').innerText = `${attendanceRate}%`;
+  renderDonorBudgets();
   
   // Load public donations registry
   const donationsTable = document.getElementById('donor-feed-table-body');
@@ -4500,7 +4884,7 @@ function generateThankYouReceipt(donation) {
       </div>
       <div class="receipt-total" style="border-color:${primaryColor}">
         <span>CONTRIBUTION VALUE:</span>
-        <span>$${parseFloat(donation.amount).toFixed(2)}</span>
+        <span>${formatCurrency(parseFloat(donation.amount))}</span>
       </div>
       
       <div style="background:rgba(0,180,120,0.1); border-radius:10px; padding:12px; margin-top:20px; font-size:0.8rem; line-height:1.4">

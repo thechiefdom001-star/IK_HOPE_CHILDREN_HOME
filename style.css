@@ -350,6 +350,148 @@ h1, h2, h3, h4, h5, h6 {
   gap: 16px;
 }
 
+.currency-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.currency-picker label {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.currency-picker .form-select {
+  min-width: 185px;
+  max-width: 245px;
+  padding: 8px 10px;
+}
+
+.currency-rate-status {
+  max-width: 220px;
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  line-height: 1.25;
+}
+
+.currency-refresh-btn {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 5px 9px;
+  font-size: 1.1rem;
+}
+
+.currency-settings-status {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.organization-registration {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.organization-registration strong {
+  color: var(--text-main);
+}
+
+.budget-editor {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+}
+
+.budget-help,
+.donor-budget-heading p,
+.website-panel-card > p {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.budget-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.budget-form-grid .form-group {
+  margin: 0;
+}
+
+.budget-report-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.budget-report-actions label {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.budget-report-actions .form-input {
+  width: auto;
+  min-width: 150px;
+}
+
+.budget-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.budget-table {
+  width: 100%;
+}
+
+.budget-progress-label {
+  margin-bottom: 4px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.budget-empty-state {
+  padding: 18px;
+  border: 1px dashed var(--border-color);
+  border-radius: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.donor-budget-panel,
+.website-panel-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.donor-budget-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.organization-website-frame {
+  width: 100%;
+  min-height: min(72vh, 900px);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.website-open-link {
+  align-self: flex-start;
+}
+
 /* Connection Status indicator */
 .connection-indicator {
   display: flex;
@@ -1691,6 +1833,16 @@ body.light-theme .app-table tbody tr:hover {
   }
 }
 
+@media (max-width: 640px) {
+  .budget-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .organization-website-frame {
+    min-height: 65vh;
+  }
+}
+
 /* Reduce motion for users who prefer */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -2003,6 +2155,19 @@ body.light-theme .app-table tbody tr:hover {
 
   .top-bar-actions .connection-indicator {
     display: none;
+  }
+
+  .top-bar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .currency-picker {
+    width: 100%;
+  }
+
+  .currency-rate-status {
+    max-width: calc(100% - 225px);
   }
 
   /* Show dimming backdrop when sidebar opens */
