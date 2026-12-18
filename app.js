@@ -79,7 +79,7 @@ let state = {
   }
 };
 
-const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbw1ylUVZ9AKOAnf9sRkvp-riHSWbxyaWSmWN_BLJz7KNEeDk9bZZ2PkBAt-mYJh7Qed/exec';
+const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbwUjSrlUzjpHM5KstSyzR-CwDgd0pmg33xUEnCbdTj5A7yh3lsQVfmur3HRXlsmElgN/exec';
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const DEFAULT_PRINT_PROFILE = {
   name: 'OrphanCare Children Home',
@@ -154,7 +154,7 @@ function applyCloudDbPayload(data) {
 
 function normalizeBudgetProposal(proposal, index = 0) {
   const category = String(proposal.category || proposal.Category || '').trim();
-  const period = String(proposal.period || proposal.Period || '').trim();
+  const period = normalizeBudgetPeriod(proposal.period || proposal.Period || '');
   const amount = Number(proposal.amount ?? proposal.Amount ?? proposal.proposedAmount ?? 0);
   const spent = Number(proposal.spent ?? proposal.Spent ?? proposal.amountSpent ?? 0);
   const legacyId = `budget_${period.replace(/[^0-9A-Za-z_-]/g, '')}_${index}`;
@@ -167,6 +167,21 @@ function normalizeBudgetProposal(proposal, index = 0) {
     notes: String(proposal.notes || proposal.Notes || proposal.purpose || ''),
     updatedAt: String(proposal.updatedAt || proposal.UpdatedAt || '')
   };
+}
+
+function normalizeBudgetPeriod(value) {
+  const period = String(value || '').trim();
+  const yearMonth = period.match(/^(\d{4})[-/](\d{1,2})/);
+  if (yearMonth) {
+    const month = Number(yearMonth[2]);
+    if (month >= 1 && month <= 12) return `${yearMonth[1]}-${String(month).padStart(2, '0')}`;
+  }
+
+  const parsedDate = new Date(period);
+  if (period && !Number.isNaN(parsedDate.getTime())) {
+    return `${parsedDate.getFullYear()}-${String(parsedDate.getMonth() + 1).padStart(2, '0')}`;
+  }
+  return period;
 }
 
 function getFeeBalance(fee) {
@@ -4536,7 +4551,12 @@ function renderFinanceReports() {
   const periodInput = document.getElementById('budget-report-period');
   const editor = document.getElementById('budget-editor-panel');
   if (!container || !list || !periodInput) return;
-  if (!periodInput.value) periodInput.value = getCurrentBudgetPeriod();
+  if (!periodInput.value || (
+    periodInput.value === getCurrentBudgetPeriod() &&
+    !state.budgetAllocations.some(budget => budget.period === periodInput.value)
+  )) {
+    periodInput.value = getDefaultBudgetPeriod();
+  }
   if (editor) editor.style.display = state.currentUser && state.currentUser.role === 'Admin' ? 'flex' : 'none';
 
   const period = periodInput.value;
@@ -4550,6 +4570,17 @@ function renderFinanceReports() {
 function getCurrentBudgetPeriod() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getDefaultBudgetPeriod() {
+  const currentPeriod = getCurrentBudgetPeriod();
+  if (state.budgetAllocations.some(budget => budget.period === currentPeriod)) return currentPeriod;
+
+  const savedPeriods = state.budgetAllocations
+    .map(budget => normalizeBudgetPeriod(budget.period))
+    .filter(period => /^\d{4}-\d{2}$/.test(period))
+    .sort();
+  return savedPeriods[savedPeriods.length - 1] || currentPeriod;
 }
 
 function renderBudgetAllocationRows(budgets, allowEdit) {
@@ -4766,7 +4797,12 @@ function renderDonorBudgets() {
   const list = document.getElementById('donor-budget-list');
   const periodInput = document.getElementById('donor-budget-period');
   if (!list || !periodInput) return;
-  if (!periodInput.value) periodInput.value = getCurrentBudgetPeriod();
+  if (!periodInput.value || (
+    periodInput.value === getCurrentBudgetPeriod() &&
+    !state.budgetAllocations.some(budget => budget.period === periodInput.value)
+  )) {
+    periodInput.value = getDefaultBudgetPeriod();
+  }
   const period = periodInput.value;
   const budgets = state.budgetAllocations.filter(budget => budget.period === period);
   list.innerHTML = renderBudgetAllocationRows(budgets, false);
