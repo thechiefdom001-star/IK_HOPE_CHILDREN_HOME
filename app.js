@@ -79,7 +79,7 @@ let state = {
   }
 };
 
-const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbw1ylUVZ9AKOAnf9sRkvp-riHSWbxyaWSmWN_BLJz7KNEeDk9bZZ2PkBAt-mYJh7Qed/exec';
+const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbwUjSrlUzjpHM5KstSyzR-CwDgd0pmg33xUEnCbdTj5A7yh3lsQVfmur3HRXlsmElgN/exec';
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const DEFAULT_PRINT_PROFILE = {
   name: 'OrphanCare Children Home',
@@ -4557,9 +4557,7 @@ function renderBudgetAllocationRows(budgets, allowEdit) {
     return '<p class="budget-empty-state">No budget has been published for this month yet.</p>';
   }
 
-  const totalBudget = budgets.reduce((total, budget) => total + (Number(budget.amount) || 0), 0);
-  const totalSpent = budgets.reduce((total, budget) => total + (Number(budget.spent) || 0), 0);
-  const totalBalance = totalBudget - totalSpent;
+  const totals = getBudgetTotals(budgets);
   return `<div class="budget-table-wrap"><table class="app-table budget-table">
     <thead><tr><th>Category</th><th>Proposed Budget</th><th>Spent to Date</th><th>Remaining Balance</th><th>Spent %</th><th>Purpose / Proposal</th>${allowEdit ? '<th>Admin</th>' : ''}</tr></thead>
     <tbody>${budgets.map(budget => {
@@ -4580,13 +4578,24 @@ function renderBudgetAllocationRows(budgets, allowEdit) {
     }).join('')}</tbody>
     <tfoot><tr class="budget-total-row">
       <th>Column Totals</th>
-      <th>${formatCurrency(totalBudget)}</th>
-      <th>${formatCurrency(totalSpent)}</th>
-      <th>${formatCurrency(totalBalance)}</th>
-      <th>${totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 100) : 0}%</th>
+      <th>${formatCurrency(totals.totalBudget)}</th>
+      <th>${formatCurrency(totals.totalSpent)}</th>
+      <th>${formatCurrency(totals.totalBalance)}</th>
+      <th>${totals.spentPercentage}%</th>
       <th></th>${allowEdit ? '<th></th>' : ''}
     </tr></tfoot>
   </table></div>`;
+}
+
+function getBudgetTotals(budgets) {
+  const totalBudget = budgets.reduce((total, budget) => total + (Number(budget.amount) || 0), 0);
+  const totalSpent = budgets.reduce((total, budget) => total + (Number(budget.spent) || 0), 0);
+  return {
+    totalBudget,
+    totalSpent,
+    totalBalance: totalBudget - totalSpent,
+    spentPercentage: totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 100) : 0
+  };
 }
 
 async function saveBudgetAllocation() {
@@ -4767,12 +4776,14 @@ function getBudgetReportText(period) {
   const profile = getCurrentPrintProfile();
   const selectedBudgets = state.budgetAllocations.filter(budget => budget.period === period);
   if (!selectedBudgets.length) return '';
-  const lines = selectedBudgets.map(budget =>
-    `${budget.category}: Budget ${formatCurrency(budget.amount)}, spent ${formatCurrency(budget.spent || 0)}, remaining ${formatCurrency(Number(budget.amount) - Number(budget.spent || 0))}`
-  );
-  const totalBudget = selectedBudgets.reduce((total, budget) => total + Number(budget.amount || 0), 0);
-  const totalSpent = selectedBudgets.reduce((total, budget) => total + Number(budget.spent || 0), 0);
-  return `${profile.name} — Children’s Home Budget (${period})\n${lines.join('\n')}\nTotals: budget ${formatCurrency(totalBudget)}, spent ${formatCurrency(totalSpent)}, remaining ${formatCurrency(totalBudget - totalSpent)}`;
+  const lines = selectedBudgets.map(budget => {
+    const amount = Number(budget.amount) || 0;
+    const spent = Number(budget.spent) || 0;
+    const spentPercentage = amount > 0 ? Math.round((spent / amount) * 100) : 0;
+    return `${budget.category}: Budget ${formatCurrency(amount)}, spent ${formatCurrency(spent)} (${spentPercentage}%), remaining ${formatCurrency(amount - spent)}`;
+  });
+  const totals = getBudgetTotals(selectedBudgets);
+  return `${profile.name} — Children’s Home Budget (${period})\n${lines.join('\n')}\nTotals: budget ${formatCurrency(totals.totalBudget)}, spent ${formatCurrency(totals.totalSpent)}, remaining ${formatCurrency(totals.totalBalance)} (${totals.spentPercentage}% spent)`;
 }
 
 function getSelectedBudgetPeriod(inputId) {
@@ -4788,24 +4799,29 @@ function printBudgetReport(inputId = 'budget-report-period') {
     showToast('There is no budget to print for the selected month.', 'warning');
     return;
   }
-  const totalBudget = budgets.reduce((total, budget) => total + Number(budget.amount || 0), 0);
-  const totalSpent = budgets.reduce((total, budget) => total + Number(budget.spent || 0), 0);
+  const totals = getBudgetTotals(budgets);
   const printWindow = window.open('', '_blank', 'width=1000,height=800');
   if (!printWindow) {
     showToast('Allow popups to print the budget.', 'warning');
     return;
   }
-  const rows = budgets.map(budget => `<tr>
-    <td>${escapeHtml(budget.category)}</td>
-    <td>${formatCurrency(budget.amount)}</td>
-    <td>${formatCurrency(budget.spent || 0)}</td>
-    <td>${formatCurrency(Number(budget.amount) - Number(budget.spent || 0))}</td>
-    <td>${escapeHtml(budget.notes || '')}</td>
-  </tr>`).join('') + `<tr><th>Column Totals</th><th>${formatCurrency(totalBudget)}</th><th>${formatCurrency(totalSpent)}</th><th>${formatCurrency(totalBudget - totalSpent)}</th><th></th></tr>`;
+  const rows = budgets.map(budget => {
+    const amount = Number(budget.amount) || 0;
+    const spent = Number(budget.spent) || 0;
+    const spentPercentage = amount > 0 ? Math.round((spent / amount) * 100) : 0;
+    return `<tr>
+      <td>${escapeHtml(budget.category)}</td>
+      <td class="numeric">${formatCurrency(amount)}</td>
+      <td class="numeric">${formatCurrency(spent)}</td>
+      <td class="numeric">${formatCurrency(amount - spent)}</td>
+      <td class="percentage">${spentPercentage}%</td>
+      <td>${escapeHtml(budget.notes || '')}</td>
+    </tr>`;
+  }).join('');
   printWindow.document.write(`<html><head><title>Children’s Home Budget ${period}</title>
-    <style>body{font:14px Arial,sans-serif;color:#111;margin:30px}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid #0d9488;padding-bottom:14px}.brand img{max-width:100px;max-height:80px;object-fit:contain}.brand h1{margin:0}.brand p{margin:4px 0;color:#475569}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.print-footer{margin-top:24px;border-top:1px solid #cbd5e1;padding-top:10px;color:#64748b;font-size:11px;line-height:1.6}</style>
+    <style>@page{size:landscape;margin:12mm}body{font:14px Arial,sans-serif;color:#111;margin:30px}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid #0d9488;padding-bottom:14px}.brand img{max-width:100px;max-height:80px;object-fit:contain}.brand h1{margin:0}.brand p{margin:4px 0;color:#475569}table{width:100%;border-collapse:collapse;margin-top:24px;table-layout:fixed}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left;overflow-wrap:anywhere}th{background:#f1f5f9}.numeric,.budget-total-row .numeric{text-align:right;white-space:nowrap}.percentage,.budget-total-row .percentage{text-align:center}.budget-total-row{font-weight:700;background:#e2e8f0}.print-footer{margin-top:24px;border-top:1px solid #cbd5e1;padding-top:10px;color:#64748b;font-size:11px;line-height:1.6}</style>
     </head><body><header class="brand">${profile.logoHtml}<div><h1>${escapeHtml(profile.name)}</h1><p>${escapeHtml(profile.address)}</p><p>Tel: ${escapeHtml(profile.phone)} | Email: ${escapeHtml(profile.email)}</p></div></header>
-    <h2>Budget Proposals — ${escapeHtml(period)}</h2><table><thead><tr><th>Category</th><th>Proposed Budget</th><th>Spent to Date</th><th>Remaining Balance</th><th>Purpose / Proposal</th></tr></thead><tbody>${rows}</tbody></table>
+    <h2>Budget Proposals — ${escapeHtml(period)}</h2><table><colgroup><col style="width:16%"><col style="width:16%"><col style="width:16%"><col style="width:18%"><col style="width:9%"><col style="width:25%"></colgroup><thead><tr><th>Category</th><th>Proposed Budget</th><th>Spent to Date</th><th>Remaining Balance</th><th>Spent %</th><th>Purpose / Proposal</th></tr></thead><tbody>${rows}</tbody><tfoot><tr class="budget-total-row"><th scope="row">Column Totals</th><td class="numeric">${formatCurrency(totals.totalBudget)}</td><td class="numeric">${formatCurrency(totals.totalSpent)}</td><td class="numeric">${formatCurrency(totals.totalBalance)}</td><td class="percentage">${totals.spentPercentage}%</td><td></td></tr></tfoot></table>
     ${getPrintFooterHtml()}</body></html>`);
   printWindow.document.close();
   printWindow.focus();

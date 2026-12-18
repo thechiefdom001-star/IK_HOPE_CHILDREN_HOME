@@ -116,6 +116,10 @@ function doPost(e) {
     if (data.action === 'saveRecord') {
       return jsonResponse(saveRecord(ss, data));
     }
+
+    if (data.action === 'bulkSave') {
+      return jsonResponse(bulkSave(ss, data));
+    }
     
     // Delete record action
     if (data.action === 'deleteRecord') {
@@ -207,7 +211,7 @@ function createSheetWithHeaders(ss, sheetName) {
     'Budget_Proposals': ['id', 'category', 'amount', 'spent', 'period', 'notes', 'updatedAt'],
     'Donations': ['ID', 'DonorName', 'DonorEmail', 'Amount', 'DonationDate', 'Type', 'Notes', 'LastModified'],
     'App_Settings': ['ID', 'SettingKey', 'SettingValue', 'DisplayCurrency', 'ExchangeRates', 'LastModified'],
-    'Users': ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified', 'AdminOTPVerifiedAt']
+    'Users': ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified']
   };
   
   const headers = sheetConfig[sheetName] || ['id', 'lastModified'];
@@ -300,6 +304,33 @@ function saveRecord(ss, data) {
     sheet.appendRow(newValues);
     return { success: true, message: 'Record created', operation: 'create', sheetName: sheetName, id: record.ID };
   }
+}
+
+function bulkSave(ss, data) {
+  const sheetName = data.sheetName;
+  const records = data.records;
+  if (!sheetName || !Array.isArray(records) || records.length === 0) {
+    return { success: false, error: 'bulkSave requires a sheetName and non-empty records array.' };
+  }
+
+  let savedCount = 0;
+  for (const record of records) {
+    const result = saveRecord(ss, {
+      sheetName: sheetName,
+      record: record,
+      keyColumn: data.keyColumn || 'id'
+    });
+    if (!result.success) {
+      return {
+        success: false,
+        error: result.error || 'A record could not be saved.',
+        savedCount: savedCount
+      };
+    }
+    savedCount++;
+  }
+
+  return { success: true, sheetName: sheetName, savedCount: savedCount };
 }
 
 /**
@@ -435,7 +466,6 @@ function loginUser(ss, data) {
     return { success: false, error: "Users sheet not found" };
   }
   
-  const otpVerifiedIndex = ensureAdminOtpVerifiedColumn(usersSheet);
   const lastRow = usersSheet.getLastRow();
   if (lastRow <= 1) {
     return { success: false, error: "No users registered" };
@@ -463,19 +493,6 @@ function loginUser(ss, data) {
     return { success: false, error: "Invalid email or password" };
   }
   
-  if (user[roleIndex] === 'Admin' && !user[otpVerifiedIndex]) {
-     const otpResult = issueAndSendAdminOtp(DEFAULT_ADMIN_OTP_EMAIL, email);
-     if (!otpResult.success) return otpResult;
-
-     return { 
-       success: true, 
-       otpRequired: true, 
-       message: "OTP required for admin login. Code sent to super admin email.",
-       otpEmail: DEFAULT_ADMIN_OTP_EMAIL,
-       registeredAdmin: email
-     };
-  }
-  
   return {
     success: true,
     otpRequired: false,
@@ -485,41 +502,6 @@ function loginUser(ss, data) {
       fullName: user[nameIndex]
     }
   };
-}
-
-function ensureAdminOtpVerifiedColumn(usersSheet) {
-  const lastColumn = usersSheet.getLastColumn();
-  const headers = lastColumn > 0
-    ? usersSheet.getRange(1, 1, 1, lastColumn).getValues()[0]
-    : [];
-  const existingIndex = findHeaderIndex(headers, 'AdminOTPVerifiedAt');
-  if (existingIndex >= 0) return existingIndex;
-
-  usersSheet.getRange(1, lastColumn + 1).setValue('AdminOTPVerifiedAt');
-  return lastColumn;
-}
-
-function markAdminOtpVerified(ss, email) {
-  const usersSheet = ss.getSheetByName('Users');
-  if (!usersSheet) return false;
-
-  const verifiedIndex = ensureAdminOtpVerifiedColumn(usersSheet);
-  const lastColumn = usersSheet.getLastColumn();
-  const headers = usersSheet.getRange(1, 1, 1, lastColumn).getValues()[0];
-  const emailIndex = findHeaderIndex(headers, 'Email');
-  const roleIndex = findHeaderIndex(headers, 'Role');
-  const lastRow = usersSheet.getLastRow();
-  if (emailIndex < 0 || roleIndex < 0 || lastRow <= 1) return false;
-
-  const userRows = usersSheet.getRange(2, 1, lastRow - 1, lastColumn).getValues();
-  const rowIndex = userRows.findIndex(row =>
-    String(row[emailIndex] || '').trim().toLowerCase() === email &&
-    String(row[roleIndex] || '') === 'Admin'
-  );
-  if (rowIndex < 0) return false;
-
-  usersSheet.getRange(rowIndex + 2, verifiedIndex + 1).setValue(new Date().toISOString());
-  return true;
 }
 
 /**
@@ -609,10 +591,6 @@ function verifyAdminOTP(ss, data) {
   if (!user || user.role !== 'Admin') {
     return { success: false, error: 'Admin account not found for OTP verification' };
   }
-  if (!markAdminOtpVerified(ss, registeredAdminEmail)) {
-    return { success: false, error: 'Could not save Admin verification. Please try again.' };
-  }
-
   cache.remove(getOtpCacheKey(otpKey));
   cache.remove(getOtpLoginEmailCacheKey(otpKey));
 
@@ -837,7 +815,7 @@ function runSetup(ss) {
     },
     {
       name: 'Users',
-      headers: ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified', 'AdminOTPVerifiedAt']
+      headers: ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified']
     }
   ];
   
