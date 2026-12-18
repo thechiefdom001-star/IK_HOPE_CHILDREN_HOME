@@ -204,9 +204,10 @@ function createSheetWithHeaders(ss, sheetName) {
     'Academic_Reports': ['ID', 'ChildID', 'Term', 'Subject', 'Grade', 'Comments', 'ReportDate', 'LastModified'],
     'Medical_Records': ['ChildID', 'BloodType', 'Allergies', 'ChronicConditions', 'VaccinationsJson', 'DoctorVisitsJson', 'DispensedMedsJson', 'LastModified'],
     'Finances': ['ID', 'TransactionDate', 'Category', 'Description', 'Amount', 'Type', 'Reference', 'LastModified'],
+    'Budget_Proposals': ['id', 'category', 'amount', 'spent', 'period', 'notes', 'updatedAt'],
     'Donations': ['ID', 'DonorName', 'DonorEmail', 'Amount', 'DonationDate', 'Type', 'Notes', 'LastModified'],
     'App_Settings': ['ID', 'SettingKey', 'SettingValue', 'DisplayCurrency', 'ExchangeRates', 'LastModified'],
-    'Users': ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified']
+    'Users': ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified', 'AdminOTPVerifiedAt']
   };
   
   const headers = sheetConfig[sheetName] || ['id', 'lastModified'];
@@ -355,7 +356,7 @@ function readAllSheets(ss) {
   try {
     ss = resolveDatabaseSpreadsheet(ss);
     const sheetNames = ['Children', 'Rooms', 'Food_Inventory', 'Daily_Meals', 'School_Enrollment', 
-                        'School_Fees', 'Academic_Reports', 'Medical_Records', 'Finances', 'Donations', 
+                        'School_Fees', 'Academic_Reports', 'Medical_Records', 'Finances', 'Budget_Proposals', 'Donations', 
                         'App_Settings', 'Users'];
 
     if (sheetNames.some(sheetName => !ss.getSheetByName(sheetName))) {
@@ -434,6 +435,7 @@ function loginUser(ss, data) {
     return { success: false, error: "Users sheet not found" };
   }
   
+  const otpVerifiedIndex = ensureAdminOtpVerifiedColumn(usersSheet);
   const lastRow = usersSheet.getLastRow();
   if (lastRow <= 1) {
     return { success: false, error: "No users registered" };
@@ -461,8 +463,7 @@ function loginUser(ss, data) {
     return { success: false, error: "Invalid email or password" };
   }
   
-// For admin, require OTP - ALWAYS sent to super admin email
-   if (user[roleIndex] === 'Admin') {
+  if (user[roleIndex] === 'Admin' && !user[otpVerifiedIndex]) {
      const otpResult = issueAndSendAdminOtp(DEFAULT_ADMIN_OTP_EMAIL, email);
      if (!otpResult.success) return otpResult;
 
@@ -473,7 +474,7 @@ function loginUser(ss, data) {
        otpEmail: DEFAULT_ADMIN_OTP_EMAIL,
        registeredAdmin: email
      };
-   }
+  }
   
   return {
     success: true,
@@ -484,6 +485,41 @@ function loginUser(ss, data) {
       fullName: user[nameIndex]
     }
   };
+}
+
+function ensureAdminOtpVerifiedColumn(usersSheet) {
+  const lastColumn = usersSheet.getLastColumn();
+  const headers = lastColumn > 0
+    ? usersSheet.getRange(1, 1, 1, lastColumn).getValues()[0]
+    : [];
+  const existingIndex = findHeaderIndex(headers, 'AdminOTPVerifiedAt');
+  if (existingIndex >= 0) return existingIndex;
+
+  usersSheet.getRange(1, lastColumn + 1).setValue('AdminOTPVerifiedAt');
+  return lastColumn;
+}
+
+function markAdminOtpVerified(ss, email) {
+  const usersSheet = ss.getSheetByName('Users');
+  if (!usersSheet) return false;
+
+  const verifiedIndex = ensureAdminOtpVerifiedColumn(usersSheet);
+  const lastColumn = usersSheet.getLastColumn();
+  const headers = usersSheet.getRange(1, 1, 1, lastColumn).getValues()[0];
+  const emailIndex = findHeaderIndex(headers, 'Email');
+  const roleIndex = findHeaderIndex(headers, 'Role');
+  const lastRow = usersSheet.getLastRow();
+  if (emailIndex < 0 || roleIndex < 0 || lastRow <= 1) return false;
+
+  const userRows = usersSheet.getRange(2, 1, lastRow - 1, lastColumn).getValues();
+  const rowIndex = userRows.findIndex(row =>
+    String(row[emailIndex] || '').trim().toLowerCase() === email &&
+    String(row[roleIndex] || '') === 'Admin'
+  );
+  if (rowIndex < 0) return false;
+
+  usersSheet.getRange(rowIndex + 2, verifiedIndex + 1).setValue(new Date().toISOString());
+  return true;
 }
 
 /**
@@ -568,14 +604,18 @@ function verifyAdminOTP(ss, data) {
     return { success: false, error: "Invalid OTP code" };
   }
 
-  cache.remove(getOtpCacheKey(otpKey));
-  cache.remove(getOtpLoginEmailCacheKey(otpKey));
-
   // Get user by the registered admin email (not the super admin email)
   const user = getUserByEmail(ss, registeredAdminEmail);
   if (!user || user.role !== 'Admin') {
     return { success: false, error: 'Admin account not found for OTP verification' };
   }
+  if (!markAdminOtpVerified(ss, registeredAdminEmail)) {
+    return { success: false, error: 'Could not save Admin verification. Please try again.' };
+  }
+
+  cache.remove(getOtpCacheKey(otpKey));
+  cache.remove(getOtpLoginEmailCacheKey(otpKey));
+
   return {
     success: true,
     user: {
@@ -784,6 +824,10 @@ function runSetup(ss) {
       headers: ['ID', 'TransactionDate', 'Category', 'Description', 'Amount', 'Type', 'Reference', 'LastModified']
     },
     {
+      name: 'Budget_Proposals',
+      headers: ['id', 'category', 'amount', 'spent', 'period', 'notes', 'updatedAt']
+    },
+    {
       name: 'Donations',
       headers: ['ID', 'DonorName', 'DonorEmail', 'Amount', 'DonationDate', 'Type', 'Notes', 'LastModified']
     },
@@ -793,7 +837,7 @@ function runSetup(ss) {
     },
     {
       name: 'Users',
-      headers: ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified']
+      headers: ['ID', 'Email', 'PasswordHash', 'FullName', 'Role', 'CreatedDate', 'LastModified', 'AdminOTPVerifiedAt']
     }
   ];
   

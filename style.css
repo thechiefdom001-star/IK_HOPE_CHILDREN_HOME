@@ -424,6 +424,23 @@ h1, h2, h3, h4, h5, h6 {
   margin: 0;
 }
 
+.budget-form-actions,
+.budget-row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.budget-total-row {
+  background: var(--primary-glow);
+  font-weight: 700;
+}
+
+.budget-total-row th {
+  white-space: nowrap;
+}
+
 .budget-report-actions {
   display: flex;
   align-items: center;

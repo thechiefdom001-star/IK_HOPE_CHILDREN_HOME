@@ -669,21 +669,30 @@
           <div class="top-bar" style="padding-bottom:8px">
             <div class="page-title">
               <h3>Monthly Budget Allocation Limits</h3>
-              <p style="font-size:0.75rem; color:var(--text-muted)">Auditing real-time logistics expense categories against target spending caps</p>
+              <p style="font-size:0.75rem; color:var(--text-muted)">Track proposed amounts, spending to date, and remaining balances by budget month.</p>
             </div>
           </div>
           <div id="budget-report-container" style="display:flex; flex-direction:column; gap:16px">
             <div id="budget-editor-panel" class="metric-card budget-editor">
               <h3>Set Children’s Home Budget</h3>
-              <p class="budget-help">Budgets saved here are published to the shared settings sheet and shown on the donor transparency page.</p>
+              <p class="budget-help">Budget proposals are saved to the shared Budget_Proposals sheet. Enter spending to date to calculate the remaining balance.</p>
+              <input id="budget-id" type="hidden">
               <div class="budget-form-grid">
                 <div class="form-group">
                   <label for="budget-category">Budget Category</label>
                   <input id="budget-category" class="form-input" type="text" maxlength="80" placeholder="Food, School Fees, Medical">
                 </div>
                 <div class="form-group">
-                  <label for="budget-amount">Budget Amount</label>
+                  <label for="budget-amount">Proposed Budget Amount</label>
                   <input id="budget-amount" class="form-input" type="number" min="0.01" step="0.01" placeholder="0.00">
+                </div>
+                <div class="form-group">
+                  <label for="budget-spent">Money Spent to Date</label>
+                  <input id="budget-spent" class="form-input" type="number" min="0" step="0.01" value="0">
+                </div>
+                <div class="form-group">
+                  <label for="budget-remaining-preview">Remaining Balance</label>
+                  <input id="budget-remaining-preview" class="form-input" type="text" readonly value="0">
                 </div>
                 <div class="form-group">
                   <label for="budget-period">Budget Month</label>
@@ -694,7 +703,10 @@
                   <input id="budget-notes" class="form-input" type="text" maxlength="200" placeholder="Optional details for donors">
                 </div>
               </div>
-              <button id="save-budget-btn" class="btn btn-primary" type="button">Save Budget</button>
+              <div class="budget-form-actions">
+                <button id="save-budget-btn" class="btn btn-primary" type="button">Save Budget Proposal</button>
+                <button id="cancel-budget-edit-btn" class="btn btn-secondary" type="button" style="display:none" onclick="resetBudgetProposalForm()">Cancel Edit</button>
+              </div>
             </div>
             <div class="budget-report-actions">
               <label for="budget-report-period">View month</label>
@@ -1534,7 +1546,7 @@
           </div>
           
           <div class="form-group">
-            <label for="trans-form-category">Transaction Category</label>
+            <label for="trans-form-category">Transaction Category / Income Source</label>
             <select id="trans-form-category" class="form-select">
               <option value="Food">Food & Kitchen Logistics</option>
               <option value="School Fees">School Fees & Academic Sets</option>
@@ -1542,6 +1554,7 @@
               <option value="Utilities">Utilities & Rents</option>
               <option value="Staff Salaries">Staff Caretaker Wages</option>
               <option value="Donations">External Grants/Donations</option>
+              <option value="Fundraising">Fundraiser / Fundraising Event</option>
             </select>
           </div>
           
@@ -1662,7 +1675,7 @@
           <svg viewBox="0 0 24 24"><path d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           <div>
             <h4 style="font-size:0.9rem">Highly Secure Database Integration</h4>
-            <p style="font-size:0.75rem">This script automates all CORS header routing, allowing instant REST interaction with 11 connected sheets in Google Drive.</p>
+            <p style="font-size:0.75rem">This script automates CORS-safe REST interaction with 14 connected sheets in Google Drive.</p>
           </div>
         </div>
         
@@ -1689,7 +1702,7 @@
  *   8. Click &quot;Run Database Auto-Setup&quot;
  *
  * FEATURES:
- *   ✅ Auto-creates all 12 sheets with styled headers on first run
+ *   ✅ Auto-creates all 14 sheets with styled headers on first run
  *   ✅ Full CRUD: Create / Read / Update / Delete
  *   ✅ Ultra-fast sub-100ms reads via CacheService (parallel getAll)
  *   ✅ Batch write transactions via setValues() — avoids cell-by-cell API calls
@@ -1790,6 +1803,7 @@ const SCHEMAS = {
   &quot;Academic_Reports&quot;: [&quot;id&quot;, &quot;childId&quot;, &quot;term&quot;, &quot;gradesJson&quot;, &quot;teacherComments&quot;, &quot;dateCreated&quot;],
   &quot;Medical_Records&quot;:  [&quot;childId&quot;, &quot;bloodType&quot;, &quot;allergies&quot;, &quot;chronicConditions&quot;, &quot;vaccinationsJson&quot;, &quot;doctorVisitsJson&quot;, &quot;dispensedMedsJson&quot;],
   &quot;Finances&quot;:         [&quot;id&quot;, &quot;date&quot;, &quot;type&quot;, &quot;category&quot;, &quot;amount&quot;, &quot;description&quot;, &quot;receiptUrl&quot;, &quot;allocatedTo&quot;],
+  &quot;Budget_Proposals&quot;: [&quot;id&quot;, &quot;category&quot;, &quot;amount&quot;, &quot;spent&quot;, &quot;period&quot;, &quot;notes&quot;, &quot;updatedAt&quot;],
   &quot;Donations&quot;:        [&quot;id&quot;, &quot;donorName&quot;, &quot;donorEmail&quot;, &quot;date&quot;, &quot;amount&quot;, &quot;donationType&quot;, &quot;allocatedTo&quot;, &quot;thanked&quot;, &quot;receiptUrl&quot;],
   &quot;Documents&quot;:        [&quot;id&quot;, &quot;title&quot;, &quot;category&quot;, &quot;resourceUrl&quot;, &quot;mimeType&quot;, &quot;notes&quot;, &quot;uploadedBy&quot;, &quot;uploadedDate&quot;],
   &quot;App_Settings&quot;:     [&quot;key&quot;, &quot;value&quot;]
@@ -1807,6 +1821,7 @@ const PRIMARY_KEYS = {
   &quot;Academic_Reports&quot;:  &quot;id&quot;,
   &quot;Medical_Records&quot;:   &quot;childId&quot;,
   &quot;Finances&quot;:          &quot;id&quot;,
+  &quot;Budget_Proposals&quot;:  &quot;id&quot;,
   &quot;Donations&quot;:         &quot;id&quot;,
   &quot;Documents&quot;:         &quot;id&quot;,
   &quot;App_Settings&quot;:      &quot;key&quot;

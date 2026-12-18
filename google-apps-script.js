@@ -116,6 +116,7 @@ const SCHEMAS = {
   "Academic_Reports": ["id", "childId", "term", "gradesJson", "teacherComments", "dateCreated"],
   "Medical_Records":  ["childId", "bloodType", "allergies", "chronicConditions", "vaccinationsJson", "doctorVisitsJson", "dispensedMedsJson"],
   "Finances":         ["id", "date", "type", "category", "amount", "description", "receiptUrl", "allocatedTo"],
+  "Budget_Proposals": ["id", "category", "amount", "spent", "period", "notes", "updatedAt"],
   "Donations":        ["id", "donorName", "donorEmail", "date", "amount", "donationType", "allocatedTo", "thanked", "receiptUrl"],
   "Documents":        ["id", "title", "category", "resourceUrl", "mimeType", "notes", "uploadedBy", "uploadedDate"],
   "App_Settings":     ["key", "value"]
@@ -133,6 +134,7 @@ const PRIMARY_KEYS = {
   "Academic_Reports":  "id",
   "Medical_Records":   "childId",
   "Finances":          "id",
+  "Budget_Proposals":  "id",
   "Donations":         "id",
   "Documents":         "id",
   "App_Settings":      "key"

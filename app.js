@@ -19,6 +19,7 @@ let state = {
    charts: {},
    pendingAdminRegistration: false,
    pendingChildPortraitDataUrl: '',
+   budgetProposalSheetAvailable: false,
    adminOtpEmail: 'theesquire2020@gmail.com',
    currentReportCardId: null,
    budgetAllocations: [],
@@ -71,13 +72,14 @@ let state = {
     medical_records: [],
     finances: [],
     donations: [],
+    budget_proposals: [],
     app_settings: [],
     users: [],
     documents: []
   }
 };
 
-const DEFAULT_GOOGLE_SHEETS_URL = 'AKfycbw1ylUVZ9AKOAnf9sRkvp-riHSWbxyaWSmWN_BLJz7KNEeDk9bZZ2PkBAt-mYJh7Qed';
+const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbwUjSrlUzjpHM5KstSyzR-CwDgd0pmg33xUEnCbdTj5A7yh3lsQVfmur3HRXlsmElgN/exec';
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const DEFAULT_PRINT_PROFILE = {
   name: 'OrphanCare Children Home',
@@ -109,6 +111,7 @@ const EMPTY_DB = {
   medical_records: [],
   finances: [],
   donations: [],
+  budget_proposals: [],
   app_settings: [],
   users: [],
   documents: []
@@ -131,6 +134,7 @@ function loadDbCache() {
     const parsed = JSON.parse(raw);
     if (!parsed.db || Date.now() - parsed.ts > DB_CACHE_TTL_MS) return false;
     state.db = parsed.db;
+    state.budgetProposalSheetAvailable = Object.prototype.hasOwnProperty.call(parsed.db, 'budget_proposals');
     return true;
   } catch (_) {
     return false;
@@ -139,12 +143,30 @@ function loadDbCache() {
 
 function applyCloudDbPayload(data) {
   state.db = { ...EMPTY_DB };
+  state.budgetProposalSheetAvailable = Object.keys(data).some(sheetName => sheetName.toLowerCase() === 'budget_proposals');
   for (const sheetName in data) {
     const frontendKey = getFrontendSheetKey(sheetName);
     state.db[frontendKey] = normalizeData(frontendKey, data[sheetName]);
   }
   state._dbLoadedAt = Date.now();
   saveDbCache(state.db);
+}
+
+function normalizeBudgetProposal(proposal, index = 0) {
+  const category = String(proposal.category || proposal.Category || '').trim();
+  const period = String(proposal.period || proposal.Period || '').trim();
+  const amount = Number(proposal.amount ?? proposal.Amount ?? proposal.proposedAmount ?? 0);
+  const spent = Number(proposal.spent ?? proposal.Spent ?? proposal.amountSpent ?? 0);
+  const legacyId = `budget_${period.replace(/[^0-9A-Za-z_-]/g, '')}_${index}`;
+  return {
+    id: String(proposal.id || proposal.ID || legacyId),
+    category,
+    amount: Number.isFinite(amount) ? amount : 0,
+    spent: Number.isFinite(spent) ? spent : 0,
+    period,
+    notes: String(proposal.notes || proposal.Notes || proposal.purpose || ''),
+    updatedAt: String(proposal.updatedAt || proposal.UpdatedAt || '')
+  };
 }
 
 function getFeeBalance(fee) {
@@ -167,6 +189,7 @@ const SHEET_NAME_MAP = {
   'Academic_Reports': 'academic_reports',
   'Medical_Records': 'medical_records',
   'Finances': 'finances',
+  'Budget_Proposals': 'budget_proposals',
   'Donations': 'donations',
   'App_Settings': 'app_settings',
   'Documents': 'documents'
@@ -676,11 +699,10 @@ function initApp() {
      try {
        const parsedBudgets = JSON.parse(savedBudgetAllocations);
        if (Array.isArray(parsedBudgets)) {
-         state.budgetAllocations = parsedBudgets.filter(budget =>
-           budget && typeof budget.category === 'string' &&
-           typeof budget.period === 'string' &&
-           Number.isFinite(Number(budget.amount))
-         );
+       state.budgetAllocations = parsedBudgets
+         .filter(budget => budget && typeof budget === 'object')
+         .map(normalizeBudgetProposal)
+         .filter(budget => budget.category && budget.period && budget.amount > 0);
        }
      } catch (e) {
        console.warn('Failed to parse saved budget allocations');
@@ -1649,17 +1671,22 @@ function applySheetSettings() {
     if (adminEmailInput) adminEmailInput.value = state.adminOtpEmail;
   }
 
-  if (settings.budget_allocations_json) {
+  const savedProposalRows = state.db.budget_proposals || [];
+  if (state.budgetProposalSheetAvailable && savedProposalRows.length > 0) {
+    state.budgetAllocations = savedProposalRows
+      .map(normalizeBudgetProposal)
+      .filter(budget => budget.category && budget.period && budget.amount > 0);
+    localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
+  } else if (settings.budget_allocations_json) {
     try {
       const parsedBudgets = typeof settings.budget_allocations_json === 'string'
         ? JSON.parse(settings.budget_allocations_json)
         : settings.budget_allocations_json;
       if (Array.isArray(parsedBudgets)) {
-        state.budgetAllocations = parsedBudgets.filter(budget =>
-          budget && typeof budget.category === 'string' &&
-          typeof budget.period === 'string' &&
-          Number.isFinite(Number(budget.amount))
-        );
+        state.budgetAllocations = parsedBudgets
+          .filter(budget => budget && typeof budget === 'object')
+          .map(normalizeBudgetProposal)
+          .filter(budget => budget.category && budget.period && budget.amount > 0);
         localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
       }
     } catch (err) {
@@ -1976,6 +2003,11 @@ function setupEventListeners() {
 
   const saveBudgetBtn = document.getElementById('save-budget-btn');
   if (saveBudgetBtn) saveBudgetBtn.addEventListener('click', saveBudgetAllocation);
+  ['budget-amount', 'budget-spent'].forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.addEventListener('input', updateBudgetBalancePreview);
+  });
+  updateBudgetBalancePreview();
   ['budget-report-period', 'donor-budget-period'].forEach(id => {
     const periodInput = document.getElementById(id);
     if (periodInput) {
@@ -4510,15 +4542,8 @@ function renderFinanceReports() {
   const period = periodInput.value;
   const budgetPeriodInput = document.getElementById('budget-period');
   if (budgetPeriodInput) budgetPeriodInput.value = period;
-  const categories = {};
-  state.db.finances.forEach(f => {
-    if (f.type === 'Expense' && String(f.date || '').slice(0, 7) === period) {
-      const category = String(f.category || 'Uncategorized');
-      categories[category] = (categories[category] || 0) + parseFloat(f.amount || 0);
-    }
-  });
   const budgets = state.budgetAllocations.filter(budget => budget.period === period);
-  list.innerHTML = renderBudgetAllocationRows(budgets, categories, state.currentUser && state.currentUser.role === 'Admin');
+  list.innerHTML = renderBudgetAllocationRows(budgets, state.currentUser && state.currentUser.role === 'Admin');
   applyRoleBasedVisibility();
 }
 
@@ -4527,29 +4552,40 @@ function getCurrentBudgetPeriod() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function renderBudgetAllocationRows(budgets, actuals, allowEdit) {
+function renderBudgetAllocationRows(budgets, allowEdit) {
   if (!budgets.length) {
     return '<p class="budget-empty-state">No budget has been published for this month yet.</p>';
   }
 
+  const totalBudget = budgets.reduce((total, budget) => total + (Number(budget.amount) || 0), 0);
+  const totalSpent = budgets.reduce((total, budget) => total + (Number(budget.spent) || 0), 0);
+  const totalBalance = totalBudget - totalSpent;
   return `<div class="budget-table-wrap"><table class="app-table budget-table">
-    <thead><tr><th>Category</th><th>Budget</th><th>Spent</th><th>Remaining</th><th>Progress</th><th>Purpose</th>${allowEdit ? '<th>Admin</th>' : ''}</tr></thead>
+    <thead><tr><th>Category</th><th>Proposed Budget</th><th>Spent to Date</th><th>Remaining Balance</th><th>Spent %</th><th>Purpose / Proposal</th>${allowEdit ? '<th>Admin</th>' : ''}</tr></thead>
     <tbody>${budgets.map(budget => {
       const amount = Number(budget.amount) || 0;
-      const actual = Number(actuals[budget.category]) || 0;
-      const percentage = amount > 0 ? Math.round((actual / amount) * 100) : 0;
-      const remaining = amount - actual;
+      const spent = Number(budget.spent) || 0;
+      const percentage = amount > 0 ? Math.round((spent / amount) * 100) : 0;
+      const remaining = amount - spent;
       const index = state.budgetAllocations.indexOf(budget);
       return `<tr>
         <td><strong>${escapeHtml(budget.category)}</strong></td>
         <td>${formatCurrency(amount)}</td>
-        <td>${formatCurrency(actual)}</td>
+        <td>${formatCurrency(spent)}</td>
         <td>${formatCurrency(remaining)}</td>
         <td><div class="budget-progress-label">${percentage}%</div><div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, Math.max(0, percentage))}%;background:${percentage > 100 ? 'var(--danger)' : 'var(--primary)'}"></div></div></td>
         <td>${escapeHtml(budget.notes || '')}</td>
-        ${allowEdit ? `<td><button class="btn btn-danger btn-icon-only" type="button" aria-label="Remove ${escapeHtml(budget.category)} budget" onclick="removeBudgetAllocation(${index})">Remove</button></td>` : ''}
+        ${allowEdit ? `<td><div class="budget-row-actions"><button class="btn btn-secondary btn-icon-only" type="button" aria-label="Edit ${escapeHtml(budget.category)} proposal" onclick="editBudgetAllocation(${index})">Edit</button><button class="btn btn-danger btn-icon-only" type="button" aria-label="Remove ${escapeHtml(budget.category)} proposal" onclick="removeBudgetAllocation(${index})">Remove</button></div></td>` : ''}
       </tr>`;
     }).join('')}</tbody>
+    <tfoot><tr class="budget-total-row">
+      <th>Column Totals</th>
+      <th>${formatCurrency(totalBudget)}</th>
+      <th>${formatCurrency(totalSpent)}</th>
+      <th>${formatCurrency(totalBalance)}</th>
+      <th>${totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 100) : 0}%</th>
+      <th></th>${allowEdit ? '<th></th>' : ''}
+    </tr></tfoot>
   </table></div>`;
 }
 
@@ -4558,28 +4594,135 @@ async function saveBudgetAllocation() {
     showToast('Only administrators can change budget allocations.', 'warning');
     return;
   }
+  if (!state.googleSheetsUrl) {
+    showToast('Connect to the cloud backend before saving budget proposals.', 'danger');
+    return;
+  }
+  const idInput = document.getElementById('budget-id');
+  const proposalId = idInput.value.trim();
   const category = (document.getElementById('budget-category').value || '').trim();
   const amount = Number(document.getElementById('budget-amount').value);
+  const spent = Number(document.getElementById('budget-spent').value || 0);
   const period = document.getElementById('budget-period').value;
   const notes = (document.getElementById('budget-notes').value || '').trim();
-  if (!category || !period || !Number.isFinite(amount) || amount <= 0) {
-    showToast('Enter a category, month, and budget amount greater than zero.', 'warning');
+  if (!category || !period || !Number.isFinite(amount) || amount <= 0 || !Number.isFinite(spent) || spent < 0) {
+    showToast('Enter a category, month, positive budget amount, and valid spent amount.', 'warning');
     return;
   }
 
-  const existingIndex = state.budgetAllocations.findIndex(budget =>
-    budget.category.toLowerCase() === category.toLowerCase() && budget.period === period
-  );
-  const allocation = { category, amount, period, notes };
-  if (existingIndex >= 0) state.budgetAllocations[existingIndex] = allocation;
-  else state.budgetAllocations.push(allocation);
+  const existingIndex = proposalId
+    ? state.budgetAllocations.findIndex(budget => budget.id === proposalId)
+    : state.budgetAllocations.findIndex(budget =>
+      budget.category.toLowerCase() === category.toLowerCase() && budget.period === period
+    );
+  const allocation = {
+    id: existingIndex >= 0 ? state.budgetAllocations[existingIndex].id : (proposalId || `budget_${Date.now()}`),
+    category,
+    amount,
+    spent,
+    period,
+    notes,
+    updatedAt: new Date().toISOString()
+  };
+  const proposals = state.budgetAllocations.slice();
+  if (existingIndex >= 0) proposals[existingIndex] = allocation;
+  else proposals.push(allocation);
 
-  localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
-  await cloudBulkSaveRecords('App_Settings', [
-    makeAppSetting('budget_allocations_json', JSON.stringify(state.budgetAllocations))
-  ], 'key');
+  showHUD(true, 'Saving budget proposal to the shared sheet…');
+  try {
+    await persistBudgetProposals(proposals);
+    state.budgetAllocations = proposals;
+    state.db.budget_proposals = proposals.map(proposal => ({ ...proposal }));
+    state.budgetProposalSheetAvailable = true;
+    localStorage.setItem('oms_budget_allocations', JSON.stringify(proposals));
+    saveDbCache(state.db);
+    resetBudgetProposalForm();
+    showToast('Budget proposal saved to the shared Budget_Proposals sheet.', 'success');
+  } catch (error) {
+    console.error('Unable to save budget proposals:', error);
+    showToast(`Budget proposal was not saved: ${error.message}`, 'danger');
+  } finally {
+    showHUD(false);
+  }
   renderFinanceReports();
   renderDonorBudgets();
+}
+
+async function persistBudgetProposals(proposals) {
+  const savedIds = new Set();
+  for (const proposal of proposals) {
+    const result = await postCloudAction({
+      action: 'saveRecord',
+      sheetName: 'Budget_Proposals',
+      record: proposal,
+      keyColumn: 'id'
+    });
+    if (!result || !result.success) {
+      throw new Error(result && result.error ? result.error : 'The backend did not confirm the proposal save.');
+    }
+    savedIds.add(String(proposal.id));
+  }
+
+  const currentProposals = Array.isArray(state.db.budget_proposals) ? state.db.budget_proposals : [];
+  for (const current of currentProposals) {
+    const currentId = String(current.id || current.ID || '');
+    if (!currentId || savedIds.has(currentId)) continue;
+    const result = await postCloudAction({
+      action: 'deleteRecord',
+      sheetName: 'Budget_Proposals',
+      keyColumn: 'id',
+      keyValue: currentId
+    });
+    if (!result || !result.success) {
+      throw new Error(result && result.error ? result.error : 'The backend did not confirm removal of a proposal.');
+    }
+  }
+
+  const settingsResult = await postCloudAction({
+    action: 'saveRecord',
+    sheetName: 'App_Settings',
+    record: makeAppSetting('budget_allocations_json', JSON.stringify(proposals)),
+    keyColumn: 'key'
+  });
+  if (!settingsResult || !settingsResult.success) {
+    throw new Error(settingsResult && settingsResult.error
+      ? `The budget sheet was updated, but its compatibility setting could not be saved: ${settingsResult.error}`
+      : 'The budget sheet was updated, but its compatibility setting could not be saved.');
+  }
+}
+
+function editBudgetAllocation(index) {
+  if (!state.currentUser || state.currentUser.role !== 'Admin') return;
+  const proposal = state.budgetAllocations[index];
+  if (!proposal) return;
+  document.getElementById('budget-id').value = proposal.id;
+  document.getElementById('budget-category').value = proposal.category;
+  document.getElementById('budget-amount').value = proposal.amount;
+  document.getElementById('budget-spent').value = proposal.spent || 0;
+  document.getElementById('budget-period').value = proposal.period;
+  document.getElementById('budget-notes').value = proposal.notes || '';
+  document.getElementById('save-budget-btn').textContent = 'Save Proposal Changes';
+  document.getElementById('cancel-budget-edit-btn').style.display = '';
+  updateBudgetBalancePreview();
+  document.getElementById('budget-editor-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function resetBudgetProposalForm() {
+  document.getElementById('budget-id').value = '';
+  document.getElementById('budget-category').value = '';
+  document.getElementById('budget-amount').value = '';
+  document.getElementById('budget-spent').value = '0';
+  document.getElementById('budget-period').value = getCurrentBudgetPeriod();
+  document.getElementById('budget-notes').value = '';
+  document.getElementById('save-budget-btn').textContent = 'Save Budget Proposal';
+  document.getElementById('cancel-budget-edit-btn').style.display = 'none';
+  updateBudgetBalancePreview();
+}
+
+function updateBudgetBalancePreview() {
+  const amount = Number(document.getElementById('budget-amount').value || 0);
+  const spent = Number(document.getElementById('budget-spent').value || 0);
+  document.getElementById('budget-remaining-preview').value = formatCurrency(amount - spent);
 }
 
 async function removeBudgetAllocation(index) {
@@ -4588,11 +4731,24 @@ async function removeBudgetAllocation(index) {
     return;
   }
   if (!Number.isInteger(index) || index < 0 || index >= state.budgetAllocations.length) return;
-  state.budgetAllocations.splice(index, 1);
-  localStorage.setItem('oms_budget_allocations', JSON.stringify(state.budgetAllocations));
-  await cloudBulkSaveRecords('App_Settings', [
-    makeAppSetting('budget_allocations_json', JSON.stringify(state.budgetAllocations))
-  ], 'key');
+  const removedId = state.budgetAllocations[index].id;
+  const proposals = state.budgetAllocations.filter((_, proposalIndex) => proposalIndex !== index);
+  showHUD(true, 'Updating the shared budget proposals…');
+  try {
+    await persistBudgetProposals(proposals);
+    state.budgetAllocations = proposals;
+    state.db.budget_proposals = proposals.map(proposal => ({ ...proposal }));
+    state.budgetProposalSheetAvailable = true;
+    localStorage.setItem('oms_budget_allocations', JSON.stringify(proposals));
+    saveDbCache(state.db);
+    if (document.getElementById('budget-id').value === removedId) resetBudgetProposalForm();
+    showToast('Budget proposal removed from the shared sheet.', 'success');
+  } catch (error) {
+    console.error('Unable to remove budget proposal:', error);
+    showToast(`Budget proposal was not removed: ${error.message}`, 'danger');
+  } finally {
+    showHUD(false);
+  }
   renderFinanceReports();
   renderDonorBudgets();
 }
@@ -4603,32 +4759,20 @@ function renderDonorBudgets() {
   if (!list || !periodInput) return;
   if (!periodInput.value) periodInput.value = getCurrentBudgetPeriod();
   const period = periodInput.value;
-  const actuals = {};
-  state.db.finances.forEach(finance => {
-    if (finance.type === 'Expense' && String(finance.date || '').slice(0, 7) === period) {
-      const category = String(finance.category || 'Uncategorized');
-      actuals[category] = (actuals[category] || 0) + (Number(finance.amount) || 0);
-    }
-  });
   const budgets = state.budgetAllocations.filter(budget => budget.period === period);
-  list.innerHTML = renderBudgetAllocationRows(budgets, actuals, false);
+  list.innerHTML = renderBudgetAllocationRows(budgets, false);
 }
 
 function getBudgetReportText(period) {
   const profile = getCurrentPrintProfile();
   const selectedBudgets = state.budgetAllocations.filter(budget => budget.period === period);
   if (!selectedBudgets.length) return '';
-  const actuals = {};
-  state.db.finances.forEach(finance => {
-    if (finance.type === 'Expense' && String(finance.date || '').slice(0, 7) === period) {
-      const category = String(finance.category || 'Uncategorized');
-      actuals[category] = (actuals[category] || 0) + (Number(finance.amount) || 0);
-    }
-  });
   const lines = selectedBudgets.map(budget =>
-    `${budget.category}: Budget ${formatCurrency(budget.amount)}, spent ${formatCurrency(actuals[budget.category] || 0)}`
+    `${budget.category}: Budget ${formatCurrency(budget.amount)}, spent ${formatCurrency(budget.spent || 0)}, remaining ${formatCurrency(Number(budget.amount) - Number(budget.spent || 0))}`
   );
-  return `${profile.name} — Children’s Home Budget (${period})\n${lines.join('\n')}`;
+  const totalBudget = selectedBudgets.reduce((total, budget) => total + Number(budget.amount || 0), 0);
+  const totalSpent = selectedBudgets.reduce((total, budget) => total + Number(budget.spent || 0), 0);
+  return `${profile.name} — Children’s Home Budget (${period})\n${lines.join('\n')}\nTotals: budget ${formatCurrency(totalBudget)}, spent ${formatCurrency(totalSpent)}, remaining ${formatCurrency(totalBudget - totalSpent)}`;
 }
 
 function getSelectedBudgetPeriod(inputId) {
@@ -4644,13 +4788,8 @@ function printBudgetReport(inputId = 'budget-report-period') {
     showToast('There is no budget to print for the selected month.', 'warning');
     return;
   }
-  const actuals = {};
-  state.db.finances.forEach(finance => {
-    if (finance.type === 'Expense' && String(finance.date || '').slice(0, 7) === period) {
-      const category = String(finance.category || 'Uncategorized');
-      actuals[category] = (actuals[category] || 0) + (Number(finance.amount) || 0);
-    }
-  });
+  const totalBudget = budgets.reduce((total, budget) => total + Number(budget.amount || 0), 0);
+  const totalSpent = budgets.reduce((total, budget) => total + Number(budget.spent || 0), 0);
   const printWindow = window.open('', '_blank', 'width=1000,height=800');
   if (!printWindow) {
     showToast('Allow popups to print the budget.', 'warning');
@@ -4659,13 +4798,14 @@ function printBudgetReport(inputId = 'budget-report-period') {
   const rows = budgets.map(budget => `<tr>
     <td>${escapeHtml(budget.category)}</td>
     <td>${formatCurrency(budget.amount)}</td>
-    <td>${formatCurrency(actuals[budget.category] || 0)}</td>
+    <td>${formatCurrency(budget.spent || 0)}</td>
+    <td>${formatCurrency(Number(budget.amount) - Number(budget.spent || 0))}</td>
     <td>${escapeHtml(budget.notes || '')}</td>
-  </tr>`).join('');
+  </tr>`).join('') + `<tr><th>Column Totals</th><th>${formatCurrency(totalBudget)}</th><th>${formatCurrency(totalSpent)}</th><th>${formatCurrency(totalBudget - totalSpent)}</th><th></th></tr>`;
   printWindow.document.write(`<html><head><title>Children’s Home Budget ${period}</title>
     <style>body{font:14px Arial,sans-serif;color:#111;margin:30px}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid #0d9488;padding-bottom:14px}.brand img{max-width:100px;max-height:80px;object-fit:contain}.brand h1{margin:0}.brand p{margin:4px 0;color:#475569}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.print-footer{margin-top:24px;border-top:1px solid #cbd5e1;padding-top:10px;color:#64748b;font-size:11px;line-height:1.6}</style>
     </head><body><header class="brand">${profile.logoHtml}<div><h1>${escapeHtml(profile.name)}</h1><p>${escapeHtml(profile.address)}</p><p>Tel: ${escapeHtml(profile.phone)} | Email: ${escapeHtml(profile.email)}</p></div></header>
-    <h2>Children’s Home Budget — ${escapeHtml(period)}</h2><table><thead><tr><th>Category</th><th>Budget</th><th>Spent</th><th>Purpose</th></tr></thead><tbody>${rows}</tbody></table>
+    <h2>Budget Proposals — ${escapeHtml(period)}</h2><table><thead><tr><th>Category</th><th>Proposed Budget</th><th>Spent to Date</th><th>Remaining Balance</th><th>Purpose / Proposal</th></tr></thead><tbody>${rows}</tbody></table>
     ${getPrintFooterHtml()}</body></html>`);
   printWindow.document.close();
   printWindow.focus();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'orphancare-shell-v3';
+const CACHE_NAME = 'orphancare-shell-v4';
 const APP_SHELL = [
   './',
   './index.html',
