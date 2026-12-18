@@ -9,6 +9,27 @@ const CACHE_DURATION = 300; // 5 minutes cache
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const OTP_CACHE_TTL_SECONDS = 300; // 5 minutes
 
+function getDatabaseSpreadsheet() {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (activeSpreadsheet) return activeSpreadsheet;
+
+  const spreadsheetId = PropertiesService.getScriptProperties().getProperty('DATABASE_SPREADSHEET_ID');
+  if (spreadsheetId) return SpreadsheetApp.openById(spreadsheetId);
+
+  throw new Error(
+    'No spreadsheet is linked to this Apps Script. Bind it from the spreadsheet using Extensions > Apps Script, ' +
+    'or set the script property DATABASE_SPREADSHEET_ID to the spreadsheet ID.'
+  );
+}
+
+function resolveDatabaseSpreadsheet(spreadsheet) {
+  const target = spreadsheet || getDatabaseSpreadsheet();
+  if (!target || typeof target.getSheetByName !== 'function') {
+    throw new Error('No usable spreadsheet was provided or linked to this Apps Script.');
+  }
+  return target;
+}
+
 /**
  * Handle GET requests - Read operations
  */
@@ -18,12 +39,12 @@ function doGet(e) {
   }
   
   const action = e.parameter.action;
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
   
   console.log('doGet called with action:', action);
   console.log('All parameters:', e.parameter);
   
   try {
+    const ss = getDatabaseSpreadsheet();
     if (action === 'testConnection') {
       return jsonResponse({ 
         success: true, 
@@ -74,14 +95,22 @@ function doGet(e) {
  * Handle POST requests - Create, Update, Delete operations
  */
 function doPost(e) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  
   // Debug logging
   console.log('doPost called');
   
   try {
     const data = JSON.parse(e.postData.contents);
+    const ss = getDatabaseSpreadsheet();
     console.log('doPost action:', data.action);
+
+    if (data.action === 'loginUser' || data.action === 'registerUser') {
+      const usersSheet = ss.getSheetByName('Users');
+      if (!usersSheet) {
+        runSetup(ss);
+      } else {
+        ensureDefaultAdminUser(usersSheet);
+      }
+    }
     
     // Multi-sheet saveRecord action (compatible with frontend)
     if (data.action === 'saveRecord') {
@@ -137,7 +166,7 @@ function doPost(e) {
  * Get or create the sheet with headers
  */
 function getSheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getDatabaseSpreadsheet();
   let sheet = ss.getSheetByName(SHEET_NAME);
   
   if (!sheet) {
@@ -163,6 +192,8 @@ function getSheet() {
  * Create sheet with default headers based on sheet name
  */
 function createSheetWithHeaders(ss, sheetName) {
+  if (!ss) ss = getDatabaseSpreadsheet();
+
   const sheetConfig = {
     'Children': ['ID', 'FullName', 'DateOfBirth', 'Gender', 'AdmissionDate', 'Status', 'RoomID', 'BedNumber', 'GuardianName', 'GuardianContact', 'MedicalNotes', 'PortraitUrl', 'LastModified'],
     'Rooms': ['ID', 'RoomNumber', 'Capacity', 'CurrentOccupancy', 'RoomType', 'Floor', 'Supervisor', 'Notes', 'LastModified'],
@@ -322,9 +353,16 @@ function deleteRecord(ss, data) {
  */
 function readAllSheets(ss) {
   try {
+    ss = resolveDatabaseSpreadsheet(ss);
     const sheetNames = ['Children', 'Rooms', 'Food_Inventory', 'Daily_Meals', 'School_Enrollment', 
                         'School_Fees', 'Academic_Reports', 'Medical_Records', 'Finances', 'Donations', 
                         'App_Settings', 'Users'];
+
+    if (sheetNames.some(sheetName => !ss.getSheetByName(sheetName))) {
+      runSetup(ss);
+    } else {
+      ensureDefaultAdminUser(ss.getSheetByName('Users'));
+    }
     
     const allData = {};
     
@@ -567,6 +605,7 @@ const formattedData = data.map(row => {
  * Run database setup - create all required sheets
  */
 function runSetup(ss) {
+  ss = resolveDatabaseSpreadsheet(ss);
   const sheets = [
     {
       name: 'Children',
@@ -636,8 +675,11 @@ function runSetup(ss) {
       existingCount++;
     }
   }
+
+  ensureDefaultAdminUser(ss.getSheetByName('Users'));
   
   ensureDefaultAdminOtpSetting(ss);
+  clearCache();
   
   return {
     success: true,
@@ -646,6 +688,42 @@ function runSetup(ss) {
     created: created,
     existing: existingCount
   };
+}
+
+function ensureDefaultAdminUser(usersSheet) {
+  const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+  const emailIndex = findHeaderIndex(headers, 'Email');
+  const passwordIndex = findHeaderIndex(headers, 'PasswordHash');
+  const roleIndex = findHeaderIndex(headers, 'Role');
+  const nameIndex = findHeaderIndex(headers, 'FullName');
+  const createdIndex = findHeaderIndex(headers, 'CreatedDate');
+
+  if ([emailIndex, passwordIndex, roleIndex, nameIndex].some(index => index < 0)) {
+    throw new Error('Users sheet headers are invalid. Run Database Auto-Setup on the target spreadsheet.');
+  }
+
+  const lastRow = usersSheet.getLastRow();
+  if (lastRow > 1) {
+    const userRows = usersSheet.getRange(2, 1, lastRow - 1, usersSheet.getLastColumn()).getValues();
+    const adminExists = userRows.some(row =>
+      String(row[emailIndex] || '').trim().toLowerCase() === DEFAULT_ADMIN_OTP_EMAIL
+    );
+    if (adminExists) return;
+  }
+
+  const now = new Date().toISOString();
+  const adminRow = headers.map((header, index) => {
+    const normalizedHeader = String(header).toLowerCase();
+    if (index === emailIndex) return DEFAULT_ADMIN_OTP_EMAIL;
+    if (index === passwordIndex) return hashPasswordSha256('admin123');
+    if (index === roleIndex) return 'Admin';
+    if (index === nameIndex) return 'System Admin';
+    if (index === createdIndex) return now.substring(0, 10);
+    if (normalizedHeader === 'id') return Utilities.getUuid();
+    if (normalizedHeader === 'lastmodified') return now;
+    return '';
+  });
+  usersSheet.appendRow(adminRow);
 }
 
 /**

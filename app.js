@@ -14,6 +14,7 @@ let state = {
    activeMedicalSubTab: 'profiles',
    activeFinanceSubTab: 'ledger',
    googleSheetsUrl: '',
+   backendSetupPromise: null,
    dbConnected: false,
    charts: {},
    pendingAdminRegistration: false,
@@ -26,7 +27,10 @@ let state = {
     name: 'OrphanCare Children Home',
     address: 'Kasarani, Nairobi, Kenya',
     phone: '+254 700 123 456',
-    email: 'admin@orphancare.local'
+    email: 'admin@orphancare.local',
+    registrationNumber: '',
+    details: '',
+    footerMessage: ''
   },
   
   // Currency system - KES as default
@@ -73,18 +77,22 @@ let state = {
   }
 };
 
-const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbw1ylUVZ9AKOAnf9sRkvp-riHSWbxyaWSmWN_BLJz7KNEeDk9bZZ2PkBAt-mYJh7Qed/exec';
+const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbwUjSrlUzjpHM5KstSyzR-CwDgd0pmg33xUEnCbdTj5A7yh3lsQVfmur3HRXlsmElgN/exec';
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const DEFAULT_PRINT_PROFILE = {
   name: 'OrphanCare Children Home',
   address: 'Kasarani, Nairobi, Kenya',
   logo: '❤',
   phone: '+254 700 123 456',
-  email: 'admin@orphancare.local'
+  email: 'admin@orphancare.local',
+  registrationNumber: '',
+  details: '',
+  footerMessage: ''
 };
 
 const DB_CACHE_KEY = 'oms_db_cache_v1';
 const DB_CACHE_TTL_MS = 5 * 60 * 1000;
+const BACKEND_SETUP_URL_KEY = 'oms_backend_setup_url_v1';
 const EXCHANGE_RATE_API_URL = 'https://open.er-api.com/v6/latest/KES';
 const EXCHANGE_RATE_CACHE_KEY = 'oms_exchange_rates_cache_v1';
 const EXCHANGE_RATE_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -250,7 +258,10 @@ function getCurrentPrintProfile() {
     name: (state.printProfile.name || DEFAULT_PRINT_PROFILE.name || 'Orphanage').toString(),
     address: (state.printProfile.address || DEFAULT_PRINT_PROFILE.address || '').toString(),
     phone: (state.printProfile.phone || DEFAULT_PRINT_PROFILE.phone || '').toString(),
-    email: (state.printProfile.email || DEFAULT_PRINT_PROFILE.email || '').toString()
+    email: (state.printProfile.email || DEFAULT_PRINT_PROFILE.email || '').toString(),
+    registrationNumber: (state.printProfile.registrationNumber || '').toString(),
+    details: (state.printProfile.details || '').toString(),
+    footerMessage: (state.printProfile.footerMessage || '').toString()
   };
 }
 
@@ -261,12 +272,32 @@ function setPrintProfileInputs(profile) {
   const addressInput = document.getElementById('settings-print-address');
   const phoneInput = document.getElementById('settings-print-phone');
   const emailInput = document.getElementById('settings-print-email');
+  const registrationInput = document.getElementById('settings-print-registration');
+  const detailsInput = document.getElementById('settings-print-details');
+  const footerInput = document.getElementById('settings-print-footer');
 
   if (logoInput) logoInput.value = p.logo;
   if (nameInput) nameInput.value = p.name;
   if (addressInput) addressInput.value = p.address;
   if (phoneInput) phoneInput.value = p.phone;
   if (emailInput) emailInput.value = p.email;
+  if (registrationInput) registrationInput.value = p.registrationNumber || '';
+  if (detailsInput) detailsInput.value = p.details || '';
+  if (footerInput) footerInput.value = p.footerMessage || '';
+}
+
+function getPrintFooterHtml() {
+  const profile = getCurrentPrintProfile();
+  const details = [
+    profile.registrationNumber ? `Registration No: ${profile.registrationNumber}` : '',
+    profile.details
+  ].filter(Boolean).join('\n');
+  const footerMessage = profile.footerMessage || `${profile.name} · Confidential document`;
+  return `<footer class="print-footer">
+    ${details ? `<div>${escapeHtml(details).replace(/\r?\n/g, '<br>')}</div>` : ''}
+    <div>${escapeHtml([profile.address, profile.phone, profile.email].filter(Boolean).join(' · '))}</div>
+    <div>${escapeHtml(footerMessage)}</div>
+  </footer>`;
 }
 
 // --- CURRENCY CONVERSION FUNCTIONS ---
@@ -486,15 +517,16 @@ function collectAppSettingsFromForm() {
   const address = (document.getElementById('settings-print-address')?.value || '').trim();
   const phone = (document.getElementById('settings-print-phone')?.value || '').trim();
   const email = (document.getElementById('settings-print-email')?.value || '').trim();
+  const registrationNumber = (document.getElementById('settings-print-registration')?.value || '').trim();
+  const details = (document.getElementById('settings-print-details')?.value || '').trim();
+  const footerMessage = (document.getElementById('settings-print-footer')?.value || '').trim();
 
-  if (name) {
-    state.printProfile = { logo, name, address, phone, email };
-  }
+  state.printProfile = { ...state.printProfile, logo, name, address, phone, email, registrationNumber, details, footerMessage };
 
   const primaryColor = document.getElementById('settings-primary-color')?.value || '#0d9488';
   const secondaryColor = document.getElementById('settings-secondary-color')?.value || '#2563eb';
 
-  return { inputUrl, primaryColor, secondaryColor, logo, name, address, phone, email };
+  return { inputUrl, primaryColor, secondaryColor, logo, name, address, phone, email, registrationNumber, details, footerMessage };
 }
 
 function syncSettingsUiFromState() {
@@ -557,7 +589,10 @@ async function saveAllAppSettingsToSheet() {
     makeAppSetting('orphanage_name', collected.name),
     makeAppSetting('orphanage_address', collected.address),
     makeAppSetting('orphanage_phone', collected.phone),
-    makeAppSetting('orphanage_email', collected.email)
+    makeAppSetting('orphanage_email', collected.email),
+    makeAppSetting('center_registration_number', collected.registrationNumber),
+    makeAppSetting('center_details', collected.details),
+    makeAppSetting('print_footer_message', collected.footerMessage)
   ];
 
   showHUD(true, 'Publishing all settings to App_Settings sheet…');
@@ -614,7 +649,7 @@ document.addEventListener('visibilitychange', () => {
 
 function initApp() {
    // Hardcoded cloud endpoint
-   state.googleSheetsUrl = DEFAULT_GOOGLE_SHEETS_URL;
+   state.googleSheetsUrl = localStorage.getItem('oms_google_sheets_url') || DEFAULT_GOOGLE_SHEETS_URL;
    
    const savedAdminOtpEmail = localStorage.getItem('oms_admin_otp_email');
    state.adminOtpEmail = 'theesquire2020@gmail.com';
@@ -712,7 +747,67 @@ function initApp() {
      updateConnectionIndicator('online', 'Cached — syncing…');
    }
 
-   fetchCloudDatabase({ silent: true, background: true });
+    state.backendSetupPromise = ensureBackendSetup({ silent: true })
+      .catch(error => {
+        state.backendSetupError = error;
+        state.dbConnected = false;
+        updateConnectionIndicator('error', 'Database setup failed');
+        console.error('Backend setup failed:', error);
+        showToast(`Database setup failed: ${error.message}`, 'danger');
+        return false;
+      });
+    state.backendSetupPromise.then(ready => {
+      if (ready) fetchCloudDatabase({ silent: true, background: true });
+    });
+ }
+
+ async function ensureBackendSetup(options = {}) {
+   const url = (state.googleSheetsUrl || '').trim();
+   if (!url) throw new Error('Save the Google Apps Script URL before setting up the database.');
+   if (!options.force && localStorage.getItem(BACKEND_SETUP_URL_KEY) === url) return true;
+
+   const controller = new AbortController();
+   const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+   try {
+     const response = await fetch(`${url}?action=setup`, {
+       mode: 'cors',
+       signal: controller.signal,
+       cache: 'no-store'
+     });
+     if (!response.ok) throw new Error(`Database setup returned HTTP ${response.status}.`);
+
+     const result = await response.json();
+     if (!result.success) throw new Error(result.error || result.message || 'The backend could not initialize the database.');
+
+     try {
+       localStorage.setItem(BACKEND_SETUP_URL_KEY, url);
+     } catch (storageError) {
+       console.warn('Database is initialized, but setup status could not be cached:', storageError);
+     }
+
+     const created = Array.isArray(result.created) ? result.created.length : 0;
+     if (!options.silent) {
+       showToast(created ? `Database ready; created ${created} sheet${created === 1 ? '' : 's'}.` : 'Database setup complete.', 'success');
+     }
+     return true;
+   } finally {
+     window.clearTimeout(timeoutId);
+   }
+ }
+
+ async function waitForBackendSetup() {
+   if (!state.googleSheetsUrl || !state.googleSheetsUrl.trim()) return true;
+   try {
+     const ready = state.backendSetupPromise
+       ? await state.backendSetupPromise
+       : await ensureBackendSetup({ silent: true });
+     if (!ready) throw state.backendSetupError || new Error('Database setup is not complete.');
+     return true;
+   } catch (error) {
+     state.backendSetupError = error;
+     showToast(`Cannot continue until the database is ready: ${error.message}`, 'danger');
+     return false;
+   }
  }
 
 // --- SECURE AUTHENTICATION FLOWS (Web Crypto SHA-256) ---
@@ -803,6 +898,10 @@ async function handleAuthLogin() {
   }
    
   showHUD(true, 'Verifying credentials...');
+  if (!await waitForBackendSetup()) {
+    showHUD(false);
+    return;
+  }
    
   const passwordHash = await hashPassword(password);
    
@@ -814,6 +913,13 @@ async function handleAuthLogin() {
         password: password
       });
       if (result.success) {
+        if (result.otpRequired) {
+          state.pendingAdminRegistration = false;
+          switchAuthTab('otp');
+          showToast('Enter the verification code sent to the super admin email to finish signing in.', 'info');
+          return;
+        }
+        if (!result.user) throw new Error('The backend did not return a user after successful login.');
         state.currentUser = result.user;
         completeLoginFlow();
       } else {
@@ -859,6 +965,11 @@ async function handleAuthSignUp() {
 
   
   showHUD(true, 'Registering account...');
+
+  if (!await waitForBackendSetup()) {
+    showHUD(false);
+    return;
+  }
   
   const passwordHash = await hashPassword(password);
   
@@ -1023,7 +1134,9 @@ function loadSession() {
     if (elapsed < state.sessionTimeout) {
       state.currentUser = sessionData.currentUser;
       state.sessionStartTime = sessionData.sessionStartTime;
-      state.googleSheetsUrl = DEFAULT_GOOGLE_SHEETS_URL;
+      state.googleSheetsUrl = localStorage.getItem('oms_google_sheets_url') ||
+        sessionData.googleSheetsUrl ||
+        DEFAULT_GOOGLE_SHEETS_URL;
       state.adminOtpEmail = (sessionData.adminOtpEmail && sessionData.adminOtpEmail.trim() !== '') ? sessionData.adminOtpEmail.trim().toLowerCase() : (state.adminOtpEmail || DEFAULT_ADMIN_OTP_EMAIL);
       if (sessionData.printProfile && typeof sessionData.printProfile === 'object') {
         state.printProfile = { ...state.printProfile, ...sessionData.printProfile };
@@ -1356,10 +1469,11 @@ async function fetchCloudDatabase(options = {}) {
 
   if (!silent) showHUD(true, 'Synchronizing database…');
 
+  let timeoutId;
   try {
     const controller = new AbortController();
     const timeoutMs = background ? 12000 : 15000;
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     let fetchUrl = `${state.googleSheetsUrl}?action=readAll`;
     if (options.bypassCache) {
@@ -1368,9 +1482,10 @@ async function fetchCloudDatabase(options = {}) {
 
     const response = await fetch(fetchUrl, {
       mode: 'cors',
-      signal: controller.signal
+      signal: controller.signal,
+      cache: 'no-store'
     });
-    clearTimeout(timeoutId);
+    if (!response.ok) throw new Error(`Cloud endpoint returned HTTP ${response.status}.`);
 
     const result = await response.json();
 
@@ -1401,6 +1516,7 @@ async function fetchCloudDatabase(options = {}) {
     }
     return false;
   } finally {
+    if (timeoutId) clearTimeout(timeoutId);
     if (!silent) showHUD(false);
   }
 }
@@ -1448,9 +1564,11 @@ function applySheetSettings() {
     }
   });
 
-  if (settings.google_sheets_url) {
+  const savedLocalUrl = localStorage.getItem('oms_google_sheets_url');
+  const configuredUrl = savedLocalUrl || settings.google_sheets_url;
+  if (configuredUrl) {
     // Validate and fix the URL (prevent duplication)
-    let url = settings.google_sheets_url.toString().trim();
+    let url = configuredUrl.toString().trim();
     // If URL is duplicated, extract the valid one
     if (url.includes('exechttps://')) {
       url = url.split('exechttps://')[0] + 'exec';
@@ -1532,6 +1650,9 @@ function applySheetSettings() {
   if (settings.orphanage_address) printProfileUpdates.address = settings.orphanage_address;
   if (settings.orphanage_phone) printProfileUpdates.phone = settings.orphanage_phone;
   if (settings.orphanage_email) printProfileUpdates.email = settings.orphanage_email;
+  if (settings.center_registration_number !== undefined) printProfileUpdates.registrationNumber = settings.center_registration_number;
+  if (settings.center_details !== undefined) printProfileUpdates.details = settings.center_details;
+  if (settings.print_footer_message !== undefined) printProfileUpdates.footerMessage = settings.print_footer_message;
 
   if (Object.keys(printProfileUpdates).length > 0) {
     state.printProfile = { ...state.printProfile, ...printProfileUpdates };
@@ -1952,7 +2073,7 @@ function printTableById(tableId) {
           .brand h1 { margin:0; font-size:24px; }
           .brand p { margin:2px 0; font-size:12px; color:#334155; }
           .meta { text-align:right; font-size:12px; color:#334155; }
-          .footer { margin-top:30px; border-top:1px solid #cbd5e1; padding-top:12px; font-size:11px; color:#64748b; }
+          .print-footer { margin-top:30px; border-top:1px solid #cbd5e1; padding-top:12px; font-size:11px; line-height:1.6; color:#64748b; }
           .stamp { width:120px; height:40px; border:2px dashed #0d9488; display:flex; align-items:center; justify-content:center; font-weight:bold; color:#0d9488; margin-top:20px; }
           table { width:100%; border-collapse:collapse; margin-top:10px; }
           th, td { border:1px solid #cbd5e1; padding:8px; font-size:12px; vertical-align:top; }
@@ -1977,9 +2098,7 @@ function printTableById(tableId) {
         </div>
         <div class="stamp">AUTHORIZED</div>
         ${printableTable.outerHTML}
-        <div class="footer">
-          ${profile.name} • Confidential Report • Generated on ${now.toLocaleDateString()}
-        </div>
+        ${getPrintFooterHtml()}
       </body>
     </html>
   `);
@@ -3444,10 +3563,11 @@ function getKenyanGradeLabel(gradeCode) {
          <title>Academic Report Card</title>
          <style>
            body { margin: 20px; background: #fff; color: #000; font-family: Arial, sans-serif; }
+           .print-footer { margin-top:24px; border-top:1px solid #cbd5e1; padding-top:10px; font-size:11px; line-height:1.6; color:#64748b; }
            @media print { body { margin: 0; } }
          </style>
        </head>
-       <body>${body.innerHTML}</body>
+       <body>${body.innerHTML}${getPrintFooterHtml()}</body>
      </html>
    `);
    printWindow.document.close();
@@ -3906,10 +4026,11 @@ function printAcademicReport(reportId) {
         table { width: 100%; border-collapse: collapse; }
         th, td { border: 1px solid #0d9488; padding: 8px; }
         th { background-color: #0d9488; color: white; }
+        .print-footer { margin-top:24px; border-top:1px solid #cbd5e1; padding-top:10px; font-size:11px; line-height:1.6; color:#64748b; }
       </style>
     </head>
     <body>
-      ${printArea.innerHTML}
+      ${printArea.innerHTML}${getPrintFooterHtml()}
     </body>
     </html>
   `);
@@ -4509,10 +4630,10 @@ function printBudgetReport(inputId = 'budget-report-period') {
     <td>${escapeHtml(budget.notes || '')}</td>
   </tr>`).join('');
   printWindow.document.write(`<html><head><title>Children’s Home Budget ${period}</title>
-    <style>body{font:14px Arial,sans-serif;color:#111;margin:30px}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid #0d9488;padding-bottom:14px}.brand img{max-width:100px;max-height:80px;object-fit:contain}.brand h1{margin:0}.brand p{margin:4px 0;color:#475569}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.footer{margin-top:24px;color:#64748b;font-size:12px}</style>
+    <style>body{font:14px Arial,sans-serif;color:#111;margin:30px}.brand{display:flex;align-items:center;gap:16px;border-bottom:2px solid #0d9488;padding-bottom:14px}.brand img{max-width:100px;max-height:80px;object-fit:contain}.brand h1{margin:0}.brand p{margin:4px 0;color:#475569}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.print-footer{margin-top:24px;border-top:1px solid #cbd5e1;padding-top:10px;color:#64748b;font-size:11px;line-height:1.6}</style>
     </head><body><header class="brand">${profile.logoHtml}<div><h1>${escapeHtml(profile.name)}</h1><p>${escapeHtml(profile.address)}</p><p>Tel: ${escapeHtml(profile.phone)} | Email: ${escapeHtml(profile.email)}</p></div></header>
     <h2>Children’s Home Budget — ${escapeHtml(period)}</h2><table><thead><tr><th>Category</th><th>Budget</th><th>Spent</th><th>Purpose</th></tr></thead><tbody>${rows}</tbody></table>
-    <p class="footer">Prepared for donor transparency by ${escapeHtml(profile.name)}.</p></body></html>`);
+    ${getPrintFooterHtml()}</body></html>`);
   printWindow.document.close();
   printWindow.focus();
   printWindow.print();
@@ -4698,10 +4819,11 @@ function triggerReceiptPrint() {
           .receipt-row { display:flex; justify-content:space-between; gap:20px; margin: 8px 0; font-size: 13px; }
           .receipt-row strong { text-align:right; }
           .receipt-total { display:flex; justify-content:space-between; margin-top:14px; padding:10px 0; border-top:1px solid #222; border-bottom:1px solid #222; font-weight:700; }
+          .print-footer { max-width:720px; margin:24px auto 0; border-top:1px solid #cbd5e1; padding-top:10px; font-size:11px; line-height:1.6; color:#64748b; }
           @media print { body { margin: 0; } }
         </style>
       </head>
-      <body>${body.innerHTML}</body>
+      <body>${body.innerHTML}${getPrintFooterHtml()}</body>
     </html>
   `);
   printWindow.document.close();
@@ -4939,7 +5061,17 @@ async function saveSettingsUrl() {
   state.googleSheetsUrl = inputUrl;
   document.getElementById('settings-url-input').value = inputUrl;
   localStorage.setItem('oms_google_sheets_url', inputUrl);
-  
+
+  state.backendSetupPromise = ensureBackendSetup({ force: true, silent: true })
+    .catch(error => {
+      state.backendSetupError = error;
+      return false;
+    });
+  if (!await state.backendSetupPromise) {
+    showToast(`Database setup failed: ${state.backendSetupError.message}`, 'danger');
+    return;
+  }
+
   await cloudSaveRecord('App_Settings', makeAppSetting('google_sheets_url', inputUrl), 'key');
   
   showToast('Apps Script URL Saved. Testing connection...', 'info');
@@ -4954,18 +5086,11 @@ async function runAutoSetupSheets() {
   
   showHUD(true, 'Running Database Auto-Setup...');
   try {
-    const response = await fetch(`${state.googleSheetsUrl}?action=setup`, {
-      method: 'GET',
-      mode: 'cors'
-    });
-    const result = await response.json();
-    
-    if (result.success) {
-      showToast('Database setup complete! All sheets created!', 'success');
-      await loadDatabase();
-    } else {
-      throw new Error(result.error || 'Setup failed');
-    }
+    state.backendSetupPromise = ensureBackendSetup({ force: true, silent: true });
+    await state.backendSetupPromise;
+    state.backendSetupError = null;
+    showToast('Database setup complete! Sheets and admin login are ready.', 'success');
+    await fetchCloudDatabase({ silent: true, bypassCache: true });
   } catch (err) {
     console.error('Auto-setup failed:', err);
     showToast(`Auto-setup failed: ${err.message}`, 'danger');
@@ -4998,6 +5123,9 @@ async function savePrintProfileSettings() {
   const address = (document.getElementById('settings-print-address')?.value || '').trim();
   const phone = (document.getElementById('settings-print-phone')?.value || '').trim();
   const email = (document.getElementById('settings-print-email')?.value || '').trim();
+  const registrationNumber = (document.getElementById('settings-print-registration')?.value || '').trim();
+  const details = (document.getElementById('settings-print-details')?.value || '').trim();
+  const footerMessage = (document.getElementById('settings-print-footer')?.value || '').trim();
 
   if (!name || !address) {
     showToast('Orphanage name and address are required for print identity.', 'warning');
@@ -5009,7 +5137,10 @@ async function savePrintProfileSettings() {
     name,
     address,
     phone,
-    email
+    email,
+    registrationNumber,
+    details,
+    footerMessage
   };
 
   const profilePayload = JSON.stringify(getCurrentPrintProfile());
@@ -5021,7 +5152,10 @@ async function savePrintProfileSettings() {
     makeAppSetting('orphanage_name', name),
     makeAppSetting('orphanage_address', address),
     makeAppSetting('orphanage_phone', phone),
-    makeAppSetting('orphanage_email', email)
+    makeAppSetting('orphanage_email', email),
+    makeAppSetting('center_registration_number', registrationNumber),
+    makeAppSetting('center_details', details),
+    makeAppSetting('print_footer_message', footerMessage)
   ];
 
   await cloudBulkSaveRecords('App_Settings', settingsRecords, 'key');
@@ -5032,7 +5166,7 @@ async function savePrintProfileSettings() {
 }
 
 async function testConnectionAction() {
-  const inputUrl = DEFAULT_GOOGLE_SHEETS_URL;
+  const inputUrl = state.googleSheetsUrl || DEFAULT_GOOGLE_SHEETS_URL;
    
   showHUD(true, 'Contacting Google Apps Script...');
   try {
@@ -5057,7 +5191,8 @@ async function testConnectionAction() {
 // Silent connection test on startup
 async function testConnectionSilently() {
   try {
-    const res = await fetch(`${DEFAULT_GOOGLE_SHEETS_URL}?action=testConnection`, { signal: AbortSignal.timeout(5000) });
+    const inputUrl = state.googleSheetsUrl || DEFAULT_GOOGLE_SHEETS_URL;
+    const res = await fetch(`${inputUrl}?action=testConnection`, { signal: AbortSignal.timeout(5000), cache: 'no-store' });
     const data = await res.json();
     if (data.success) {
       state.dbConnected = true;
@@ -5067,28 +5202,6 @@ async function testConnectionSilently() {
     console.warn('Auto-connect failed (will use local data):', err);
     state.dbConnected = false;
     updateConnectionIndicator('offline', 'Local Mode - No Connection');
-  }
-}
-
-async function runAutoSetupSheets() {
-  const url = DEFAULT_GOOGLE_SHEETS_URL;
-  
-  showHUD(true, 'Initializing table layouts on Google Sheets...');
-  try {
-    const res = await fetch(`${url}?action=setup`);
-    const data = await res.json();
-    if (data.success) {
-      const total = data.totalSheets || 12;
-      const created = data.created ? data.created.length : 0;
-      showToast(`All ${total} spreadsheet tables initialized! (${created} newly created)`, 'success');
-    } else {
-      throw new Error(data.error);
-    }
-  } catch(err) {
-    console.error(err);
-    showToast('Setup aborted. Check Google Apps Script configuration.', 'danger');
-  } finally {
-    showHUD(false);
   }
 }
 
@@ -5268,16 +5381,20 @@ function toggleDocumentFormFields() {
   const fileGroup = document.getElementById('document-form-file-group');
   const urlGroup = document.getElementById('document-form-url-group');
   const fileInput = document.getElementById('document-form-file');
+  const pdfSaveModeGroup = document.getElementById('document-pdf-save-mode-group');
 
   if (category === 'URL') {
     fileGroup.style.display = 'none';
     urlGroup.style.display = 'block';
+    if (pdfSaveModeGroup) pdfSaveModeGroup.style.display = 'none';
     if (fileInput) fileInput.required = false;
   } else {
     fileGroup.style.display = 'block';
     urlGroup.style.display = 'none';
+    if (pdfSaveModeGroup) pdfSaveModeGroup.style.display = category === 'PDF' ? 'block' : 'none';
     if (fileInput) {
       fileInput.required = !state.pendingDocumentDataUrl;
+      fileInput.multiple = category === 'PDF';
       if (category === 'PDF') fileInput.accept = '.pdf,application/pdf';
       else fileInput.accept = 'image/png,image/jpeg,image/jpg,.png,.jpg,.jpeg';
     }
@@ -5306,10 +5423,12 @@ function updateDocumentPreview(url, mimeType) {
 }
 
 function handleDocumentFileChange(event) {
-  const file = event.target.files && event.target.files[0];
+  const files = Array.from(event.target.files || []);
+  const file = files[0];
   if (!file) return;
 
-  if (file.size > MAX_DOCUMENT_BYTES) {
+  const oversizedFile = files.find(item => item.size > MAX_DOCUMENT_BYTES);
+  if (oversizedFile) {
     showToast('File is too large. Maximum size is 2.5MB.', 'warning');
     event.target.value = '';
     return;
@@ -5323,12 +5442,57 @@ function handleDocumentFileChange(event) {
   reader.readAsDataURL(file);
 }
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result || '');
+    reader.onerror = () => reject(reader.error || new Error(`Unable to read ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadPdfLib() {
+  if (window.PDFLib) return Promise.resolve(window.PDFLib);
+  if (window._pdfLibLoading) return window._pdfLibLoading;
+
+  window._pdfLibLoading = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+    script.onload = () => {
+      if (window.PDFLib) resolve(window.PDFLib);
+      else reject(new Error('The PDF merge library failed to initialize.'));
+    };
+    script.onerror = () => reject(new Error('Could not load the PDF merge library. Check your internet connection and try again.'));
+    document.head.appendChild(script);
+  }).finally(() => {
+    window._pdfLibLoading = null;
+  });
+  return window._pdfLibLoading;
+}
+
+async function mergePdfFiles(files) {
+  const PDFLib = await loadPdfLib();
+  const mergedPdf = await PDFLib.PDFDocument.create();
+  for (const file of files) {
+    const sourcePdf = await PDFLib.PDFDocument.load(await file.arrayBuffer());
+    const pages = await mergedPdf.copyPages(sourcePdf, sourcePdf.getPageIndices());
+    pages.forEach(page => mergedPdf.addPage(page));
+  }
+  const bytes = await mergedPdf.save();
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) {
+    throw new Error('The merged PDF exceeds the 2.5MB document limit. Save the PDFs separately instead.');
+  }
+  const binary = Array.from(bytes, byte => String.fromCharCode(byte)).join('');
+  return `data:application/pdf;base64,${btoa(binary)}`;
+}
+
 function showAddDocumentModal() {
   document.getElementById('document-modal-title').innerText = 'Upload / Add Document';
   document.getElementById('document-form-id').value = 'doc_' + Date.now().toString().substr(-8);
   document.getElementById('document-form-title').value = '';
   document.getElementById('document-form-category').value = 'PDF';
   document.getElementById('document-form-file').value = '';
+  document.getElementById('document-pdf-save-mode').value = 'separate';
   document.getElementById('document-form-url').value = '';
   document.getElementById('document-form-notes').value = '';
   state.pendingDocumentDataUrl = '';
@@ -5367,40 +5531,36 @@ async function saveDocumentSubmit() {
     return;
   }
 
-  let resourceUrl = '';
-  let mimeType = '';
+  const fileInput = document.getElementById('document-form-file');
+  const files = Array.from(fileInput?.files || []);
+  const pdfSaveMode = document.getElementById('document-pdf-save-mode')?.value || 'separate';
 
   if (category === 'URL') {
     if (!externalUrl) {
       showToast('Please enter a document URL.', 'warning');
       return;
     }
-    resourceUrl = externalUrl;
-    mimeType = 'text/uri-list';
-  } else {
-    resourceUrl = state.pendingDocumentDataUrl || '';
-    if (!resourceUrl) {
-      showToast('Please upload a file or keep the existing file when editing.', 'warning');
-      return;
-    }
-    const fileInput = document.getElementById('document-form-file');
-    if (fileInput && fileInput.files && fileInput.files[0]) {
-      mimeType = fileInput.files[0].type;
-    } else if (resourceUrl.startsWith('data:')) {
-      const match = resourceUrl.match(/^data:([^;]+);/);
-      mimeType = match ? match[1] : '';
-    }
-    if (category === 'PDF' && !mimeType.includes('pdf') && !resourceUrl.includes('pdf')) {
-      showToast('Please upload a valid PDF file.', 'warning');
-      return;
-    }
+    const record = makeDocumentRecord(id, title, category, externalUrl, 'text/uri-list', notes);
+    closeModal();
+    await cloudSaveRecord('Documents', record, 'id');
+    return;
   }
 
-  const record = {
-    id: id,
-    ID: id,
-    title: title,
-    Title: title,
+  if (!files.length && !state.pendingDocumentDataUrl) {
+    showToast('Please upload a file or keep the existing file when editing.', 'warning');
+    return;
+  }
+
+  if (category === 'PDF' && files.some(file => !file.type.includes('pdf') && !/\.pdf$/i.test(file.name))) {
+    showToast('Please select PDF files only.', 'warning');
+    return;
+  }
+
+  const baseRecord = (recordId, recordTitle, resourceUrl, mimeType) => ({
+    id: recordId,
+    ID: recordId,
+    title: recordTitle,
+    Title: recordTitle,
     category: category,
     Category: category,
     resourceUrl: resourceUrl,
@@ -5413,12 +5573,54 @@ async function saveDocumentSubmit() {
     UploadedBy: state.currentUser ? (state.currentUser.email || 'Admin') : 'Admin',
     uploadedDate: new Date().toISOString().substring(0, 10),
     UploadedDate: new Date().toISOString().substring(0, 10)
-  };
+  });
 
-  closeModal();
-  state.pendingDocumentDataUrl = '';
-  await cloudSaveRecord('Documents', record, 'id');
-  showToast('Document saved to cloud sheet.', 'success');
+  showHUD(true, pdfSaveMode === 'merge' ? 'Merging PDF files…' : 'Preparing document…');
+  try {
+    const records = [];
+    if (files.length && category === 'PDF' && pdfSaveMode === 'merge') {
+      const mergedDataUrl = await mergePdfFiles(files);
+      records.push(baseRecord(id, title, mergedDataUrl, 'application/pdf'));
+    } else if (files.length) {
+      for (let index = 0; index < files.length; index++) {
+        const file = files[index];
+        const dataUrl = await readFileAsDataUrl(file);
+        const fileTitle = files.length > 1
+          ? `${title} - ${file.name.replace(/\.[^.]+$/, '')}`
+          : title;
+        const recordId = index === 0 ? id : `doc_${Date.now()}_${index}`;
+        records.push(baseRecord(recordId, fileTitle, dataUrl, file.type || (category === 'PDF' ? 'application/pdf' : 'image/jpeg')));
+      }
+    } else {
+      const match = state.pendingDocumentDataUrl.match(/^data:([^;]+);/);
+      records.push(baseRecord(id, title, state.pendingDocumentDataUrl, match ? match[1] : ''));
+    }
+
+    closeModal();
+    state.pendingDocumentDataUrl = '';
+    fileInput.value = '';
+    if (records.length === 1) {
+      await cloudSaveRecord('Documents', records[0], 'id');
+    } else {
+      await cloudBulkSaveRecords('Documents', records, 'id');
+    }
+  } catch (error) {
+    console.error('Unable to prepare documents:', error);
+    showToast(`Could not prepare document: ${error.message}`, 'danger');
+  } finally {
+    showHUD(false);
+  }
+}
+
+function makeDocumentRecord(id, title, category, resourceUrl, mimeType, notes) {
+  const uploader = state.currentUser ? (state.currentUser.email || 'Admin') : 'Admin';
+  const uploadedDate = new Date().toISOString().substring(0, 10);
+  return {
+    id, ID: id, title, Title: title, category, Category: category,
+    resourceUrl, ResourceUrl: resourceUrl, mimeType, MimeType: mimeType,
+    notes, Notes: notes, uploadedBy: uploader, UploadedBy: uploader,
+    uploadedDate, UploadedDate: uploadedDate
+  };
 }
 
 function viewDocument(id) {

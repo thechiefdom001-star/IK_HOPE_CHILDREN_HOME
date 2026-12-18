@@ -42,11 +42,31 @@ const CACHE_TTL   = 120;            // Cache lifetime in seconds (2 minutes)
 const CACHE_PFX   = "OMS_V4_";     // Cache key namespace — bump version to bust all caches
 const LOW_STOCK_THRESHOLD = 10;     // Units below this trigger a low-stock email alert
 
+function getDatabaseSpreadsheet() {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (activeSpreadsheet) return activeSpreadsheet;
+
+  const spreadsheetId = PropertiesService.getScriptProperties().getProperty("DATABASE_SPREADSHEET_ID");
+  if (spreadsheetId) return SpreadsheetApp.openById(spreadsheetId);
+
+  throw new Error(
+    "No spreadsheet is linked to this Apps Script. Bind it from the spreadsheet using Extensions > Apps Script, " +
+    "or set the script property DATABASE_SPREADSHEET_ID to the spreadsheet ID."
+  );
+}
+
+function resolveDatabaseSpreadsheet(spreadsheet) {
+  const target = spreadsheet || getDatabaseSpreadsheet();
+  if (!target || typeof target.getSheetByName !== "function") {
+    throw new Error("No usable spreadsheet was provided or linked to this Apps Script.");
+  }
+  return target;
+}
+
 /** Helper to fetch a setting value dynamically from the App_Settings sheet */
 function getAppSettingValue(key, defaultValue) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (!ss) return defaultValue;
+    const ss = getDatabaseSpreadsheet();
     
     // Try to get from cache first
     const cache = CacheService.getScriptCache();
@@ -135,7 +155,7 @@ function doGet(e) {
   try {
     const action      = (e.parameter.action || "").trim();
     const bypassCache = e.parameter.bypassCache === "true";
-    const ss          = SpreadsheetApp.getActiveSpreadsheet();
+    const ss          = getDatabaseSpreadsheet();
 
     // ── Ping / health check ──────────────────────────────────
     if (action === "testConnection") {
@@ -189,22 +209,17 @@ function doGet(e) {
  *   clearCache        → Evict cache for one or all sheets.
  */
 function doPost(e) {
-  console.log("doPost triggered. Event: " + JSON.stringify(e));
   let body;
   try {
     body = JSON.parse(e.postData.contents);
-    console.log("Parsed body successfully. Action: " + body.action);
   } catch (parseError) {
-    console.error("JSON parse error: " + parseError.toString());
     return err("Invalid JSON request body: " + parseError.toString());
   }
 
   const action = (body.action || "").trim();
 
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    console.log("Active Spreadsheet: " + (ss ? ss.getName() : "NULL"));
-
+    const ss = getDatabaseSpreadsheet();
     let response;
     switch (action) {
 
@@ -235,7 +250,6 @@ function doPost(e) {
         console.warn("Unknown action: " + action);
         response = err("Unknown POST action: " + action);
     }
-    console.log("Action " + action + " completed. Response payload keys: " + Object.keys(response || {}));
     return response;
   } catch (ex) {
     console.error("doPost Server Error: " + ex.toString() + "\nStack: " + ex.stack);
@@ -252,6 +266,7 @@ function doPost(e) {
  * Runs in a single pass so it is fast even on first call.
  */
 function runSetup(ss) {
+  ss = resolveDatabaseSpreadsheet(ss);
   const sheetsMap = buildSheetsMap(ss);
   const created   = [];
   const existing  = [];
@@ -283,6 +298,7 @@ function runSetup(ss) {
 // ─────────────────────────────────────────────────────────────
 
 function readAllSheets(ss, bypassCache) {
+  ss = resolveDatabaseSpreadsheet(ss);
   // Try parallel cache fetch first
   if (!bypassCache) {
     const cached = batchGetCache(Object.keys(SCHEMAS));
@@ -1078,7 +1094,10 @@ function ensureAdminSeeded(sheet) {
  * Parses JSON columns automatically. Skips completely empty rows.
  */
 function sheetToObjects(sheet, schemaHeaders) {
-  const raw      = sheet.getDataRange().getValues();
+  const lastRow = sheet.getLastRow();
+  const lastColumn = sheet.getLastColumn();
+  if (lastRow <= 1 || lastColumn < 1) return [];
+  const raw      = sheet.getRange(1, 1, lastRow, lastColumn).getValues();
   if (raw.length <= 1) return []; // Only header row or empty
 
   const headers  = raw[0];

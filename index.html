@@ -888,9 +888,9 @@
         </div>
 
         <div class="metric-card" style="flex-direction:column; align-items:stretch; gap:16px; margin-top:20px">
-          <h3 style="font-size:1.2rem">Orphanage Print Identity</h3>
+          <h3 style="font-size:1.2rem">Centre Details & Print Footer</h3>
           <p style="font-size:0.8rem; color:var(--text-muted); line-height:1.4">
-            These details appear on printed tables and donor/finance receipts.
+            Centre details and your footer message are added to the footer of every printed report, receipt, and document.
           </p>
 
           <div class="form-grid" style="grid-template-columns: repeat(2, 1fr)">
@@ -914,6 +914,18 @@
             <div class="form-group">
               <label for="settings-print-email">Email Address</label>
               <input type="email" id="settings-print-email" class="form-input" placeholder="admin@orphancare.local">
+            </div>
+            <div class="form-group">
+              <label for="settings-print-registration">Centre Registration Number</label>
+              <input type="text" id="settings-print-registration" class="form-input" placeholder="Registration number">
+            </div>
+            <div class="form-group form-group-full">
+              <label for="settings-print-details">Other Centre Details</label>
+              <textarea id="settings-print-details" class="form-textarea" placeholder="Any other centre information to include in print footers"></textarea>
+            </div>
+            <div class="form-group form-group-full">
+              <label for="settings-print-footer">Custom Print Footer Message</label>
+              <textarea id="settings-print-footer" class="form-textarea" placeholder="Optional message printed at the bottom of reports and receipts"></textarea>
             </div>
           </div>
 
@@ -1704,11 +1716,31 @@ const CACHE_TTL   = 120;            // Cache lifetime in seconds (2 minutes)
 const CACHE_PFX   = &quot;OMS_V4_&quot;;     // Cache key namespace — bump version to bust all caches
 const LOW_STOCK_THRESHOLD = 10;     // Units below this trigger a low-stock email alert
 
+function getDatabaseSpreadsheet() {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (activeSpreadsheet) return activeSpreadsheet;
+
+  const spreadsheetId = PropertiesService.getScriptProperties().getProperty(&quot;DATABASE_SPREADSHEET_ID&quot;);
+  if (spreadsheetId) return SpreadsheetApp.openById(spreadsheetId);
+
+  throw new Error(
+    &quot;No spreadsheet is linked to this Apps Script. Bind it from the spreadsheet using Extensions &gt; Apps Script, &quot; +
+    &quot;or set the script property DATABASE_SPREADSHEET_ID to the spreadsheet ID.&quot;
+  );
+}
+
+function resolveDatabaseSpreadsheet(spreadsheet) {
+  const target = spreadsheet || getDatabaseSpreadsheet();
+  if (!target || typeof target.getSheetByName !== &quot;function&quot;) {
+    throw new Error(&quot;No usable spreadsheet was provided or linked to this Apps Script.&quot;);
+  }
+  return target;
+}
+
 /** Helper to fetch a setting value dynamically from the App_Settings sheet */
 function getAppSettingValue(key, defaultValue) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (!ss) return defaultValue;
+    const ss = getDatabaseSpreadsheet();
     
     // Try to get from cache first
     const cache = CacheService.getScriptCache();
@@ -1797,7 +1829,7 @@ function doGet(e) {
   try {
     const action      = (e.parameter.action || &quot;&quot;).trim();
     const bypassCache = e.parameter.bypassCache === &quot;true&quot;;
-    const ss          = SpreadsheetApp.getActiveSpreadsheet();
+    const ss          = getDatabaseSpreadsheet();
 
     // ── Ping / health check ──────────────────────────────────
     if (action === &quot;testConnection&quot;) {
@@ -1851,21 +1883,17 @@ function doGet(e) {
  *   clearCache        → Evict cache for one or all sheets.
  */
 function doPost(e) {
-  console.log(&quot;doPost triggered. Event: &quot; + JSON.stringify(e));
   let body;
   try {
     body = JSON.parse(e.postData.contents);
-    console.log(&quot;Parsed body successfully. Action: &quot; + body.action);
   } catch (parseError) {
-    console.error(&quot;JSON parse error: &quot; + parseError.toString());
     return err(&quot;Invalid JSON request body: &quot; + parseError.toString());
   }
 
   const action = (body.action || &quot;&quot;).trim();
 
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    console.log(&quot;Active Spreadsheet: &quot; + (ss ? ss.getName() : &quot;NULL&quot;));
+    const ss = getDatabaseSpreadsheet();
 
     let response;
     switch (action) {
@@ -1914,6 +1942,7 @@ function doPost(e) {
  * Runs in a single pass so it is fast even on first call.
  */
 function runSetup(ss) {
+  ss = resolveDatabaseSpreadsheet(ss);
   const sheetsMap = buildSheetsMap(ss);
   const created   = [];
   const existing  = [];
@@ -1945,6 +1974,7 @@ function runSetup(ss) {
 // ─────────────────────────────────────────────────────────────
 
 function readAllSheets(ss, bypassCache) {
+  ss = resolveDatabaseSpreadsheet(ss);
   // Try parallel cache fetch first
   if (!bypassCache) {
     const cached = batchGetCache(Object.keys(SCHEMAS));
@@ -2740,7 +2770,10 @@ function ensureAdminSeeded(sheet) {
  * Parses JSON columns automatically. Skips completely empty rows.
  */
 function sheetToObjects(sheet, schemaHeaders) {
-  const raw      = sheet.getDataRange().getValues();
+  const lastRow = sheet.getLastRow();
+  const lastColumn = sheet.getLastColumn();
+  if (lastRow <= 1 || lastColumn < 1) return [];
+  const raw      = sheet.getRange(1, 1, lastRow, lastColumn).getValues();
   if (raw.length &lt;= 1) return []; // Only header row or empty
 
   const headers  = raw[0];
@@ -3066,8 +3099,16 @@ ${name} Home Management System`;
           </div>
           <div class="form-group" id="document-form-file-group">
             <label for="document-form-file">Upload File</label>
-            <input type="file" id="document-form-file" class="form-input" accept=".pdf,image/png,image/jpeg,image/jpg">
-            <p style="font-size:0.7rem; color:var(--text-muted); margin-top:4px">Max 2.5MB per file (stored in cloud sheet).</p>
+            <input type="file" id="document-form-file" class="form-input" accept=".pdf,application/pdf" multiple>
+            <p style="font-size:0.7rem; color:var(--text-muted); margin-top:4px">Max 2.5MB per file.</p>
+          </div>
+          <div class="form-group form-group-full" id="document-pdf-save-mode-group">
+            <label for="document-pdf-save-mode">Selected PDF files</label>
+            <select id="document-pdf-save-mode" class="form-select">
+              <option value="separate">Save each PDF as a separate document</option>
+              <option value="merge">Merge selected PDFs into one document</option>
+            </select>
+            <p style="font-size:0.7rem; color:var(--text-muted); margin-top:4px">Merging happens in this browser; the selected PDFs are not sent to a third-party service.</p>
           </div>
           <div class="form-group form-group-full" id="document-form-url-group" style="display:none">
             <label for="document-form-url">Document URL</label>
