@@ -504,20 +504,28 @@ function registerUser(ss, data) {
     return { success: false, error: "Users sheet not found" };
   }
 
-  
-  // Check if user already exists
+  const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+  const emailIndex = findHeaderIndex(headers, 'Email');
+  if (emailIndex < 0) return { success: false, error: "Users sheet email column is missing" };
+
   const lastRow = usersSheet.getLastRow();
   if (lastRow > 1) {
     const userData = usersSheet.getRange(2, 1, lastRow - 1, usersSheet.getLastColumn()).getValues();
-    const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
-    const emailIndex = findHeaderIndex(headers, 'Email');
-    
     const existingUser = userData.find(row => row[emailIndex] && row[emailIndex].toString().toLowerCase() === email);
     if (existingUser) {
       return { success: false, error: "Email already registered" };
     }
   }
-  
+
+  if (String(role).trim().toLowerCase() === 'admin') {
+    return issueAdminRegistrationOtp(ss, {
+      email: email,
+      passwordHash: hashPasswordSha256(password),
+      fullName: fullName,
+      role: 'Admin'
+    });
+  }
+
   // Create password hash (simple hash for demo - in production use proper hashing)
   const passwordHash = hashPasswordSha256(password);
   
@@ -540,6 +548,11 @@ function registerUser(ss, data) {
 function verifyAdminOTP(ss, data) {
   const otp = (data.otp || "").toString().trim();
   const cache = CacheService.getScriptCache();
+
+  const registrationOtp = cache.get(getAdminRegistrationOtpCacheKey());
+  if (data.purpose === 'registration' || (!data.purpose && registrationOtp)) {
+    return verifyAdminRegistrationOTP(ss, otp);
+  }
   
   // Always use super admin email for OTP lookup
   const otpKey = DEFAULT_ADMIN_OTP_EMAIL;
@@ -570,6 +583,133 @@ function verifyAdminOTP(ss, data) {
       role: 'Admin',
       fullName: user.fullName || 'System Admin'
     }
+  };
+}
+
+function getAdminRegistrationOtpCacheKey() {
+  return 'oms_admin_registration_otp_v1';
+}
+
+function getPendingAdminRegistrationCacheKey() {
+  return 'oms_admin_registration_pending_v1';
+}
+
+function issueAdminRegistrationOtp(ss, pendingRegistration) {
+  const adminOtpEmail = getAdminOtpEmail(ss);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminOtpEmail)) {
+    return { success: false, error: 'The designated admin OTP email address is invalid.' };
+  }
+
+  const cache = CacheService.getScriptCache();
+  const cooldownKey = 'oms_admin_registration_cooldown_' + adminOtpEmail;
+  if (cache.get(cooldownKey)) {
+    return { success: false, error: 'An Admin verification code was sent recently. Wait one minute before requesting another.' };
+  }
+
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const pending = JSON.stringify({
+    email: pendingRegistration.email,
+    passwordHash: pendingRegistration.passwordHash,
+    fullName: pendingRegistration.fullName,
+    role: 'Admin',
+    otpEmail: adminOtpEmail
+  });
+  cache.put(getAdminRegistrationOtpCacheKey(), otp, OTP_CACHE_TTL_SECONDS);
+  cache.put(getPendingAdminRegistrationCacheKey(), pending, OTP_CACHE_TTL_SECONDS);
+  cache.put(cooldownKey, '1', 60);
+
+  try {
+    MailApp.sendEmail({
+      to: adminOtpEmail,
+      subject: 'Admin Registration Verification Code',
+      body: `A new Admin registration was requested for ${pendingRegistration.email} (${pendingRegistration.fullName}).\n\n` +
+        `Verification code: ${otp}\nThis code expires in five minutes. If you did not authorize this request, do not share the code.`
+    });
+  } catch (error) {
+    cache.remove(getAdminRegistrationOtpCacheKey());
+    cache.remove(getPendingAdminRegistrationCacheKey());
+    cache.remove(cooldownKey);
+    return { success: false, error: 'Failed to send Admin registration OTP: ' + error.toString() };
+  }
+
+  return {
+    success: true,
+    otpRequired: true,
+    otpPurpose: 'registration',
+    otpEmail: adminOtpEmail,
+    message: 'A verification code was sent to the designated admin email. The account will be created after verification.'
+  };
+}
+
+function verifyAdminRegistrationOTP(ss, otp) {
+  const cache = CacheService.getScriptCache();
+  const otpKey = getAdminRegistrationOtpCacheKey();
+  const pendingKey = getPendingAdminRegistrationCacheKey();
+  const storedOtp = cache.get(otpKey);
+  const pendingJson = cache.get(pendingKey);
+
+  if (!otp) return { success: false, error: 'Verification code is required.' };
+  if (!storedOtp || !pendingJson) {
+    return { success: false, error: 'Admin registration code expired. Submit the registration form again.' };
+  }
+  if (otp !== storedOtp) return { success: false, error: 'Invalid verification code.' };
+
+  let pending;
+  try {
+    pending = JSON.parse(pendingJson);
+  } catch (error) {
+    cache.remove(otpKey);
+    cache.remove(pendingKey);
+    return { success: false, error: 'Pending Admin registration is invalid. Submit the form again.' };
+  }
+
+  const usersSheet = ss.getSheetByName('Users');
+  if (!usersSheet) return { success: false, error: 'Users sheet is missing. Run database setup and retry.' };
+  const headers = usersSheet.getRange(1, 1, 1, usersSheet.getLastColumn()).getValues()[0];
+  const emailIndex = findHeaderIndex(headers, 'Email');
+  const lastRow = usersSheet.getLastRow();
+  if (emailIndex < 0) return { success: false, error: 'Users sheet email column is missing.' };
+  if (lastRow > 1) {
+    const userRows = usersSheet.getRange(2, 1, lastRow - 1, usersSheet.getLastColumn()).getValues();
+    if (userRows.some(row => String(row[emailIndex] || '').trim().toLowerCase() === pending.email)) {
+      cache.remove(otpKey);
+      cache.remove(pendingKey);
+      return { success: false, error: 'Email already registered. Please sign in.' };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const row = headers.map(header => {
+    const key = String(header).toLowerCase();
+    if (key === 'id') return Utilities.getUuid();
+    if (key === 'email') return pending.email;
+    if (key === 'passwordhash') return pending.passwordHash;
+    if (key === 'fullname') return pending.fullName;
+    if (key === 'role') return 'Admin';
+    if (key === 'createddate') return now.substring(0, 10);
+    if (key === 'lastmodified') return now;
+    return '';
+  });
+  usersSheet.appendRow(row);
+
+  cache.remove(otpKey);
+  cache.remove(pendingKey);
+  clearCache();
+
+  try {
+    MailApp.sendEmail({
+      to: pending.email,
+      subject: 'Admin Registration Confirmed',
+      body: `Hello ${pending.fullName},\n\nYour Admin account registration has been verified and completed.`
+    });
+  } catch (error) {
+    console.warn('Could not send Admin registration confirmation email:', error);
+  }
+
+  return {
+    success: true,
+    registrationComplete: true,
+    user: { email: pending.email, role: 'Admin', fullName: pending.fullName }
   };
 }
 
@@ -1090,16 +1230,20 @@ function getAppSettingsMap(ss) {
 
   const values = settingsSheet.getRange(2, 1, lastRow - 1, settingsSheet.getLastColumn()).getValues();
   const headers = settingsSheet.getRange(1, 1, 1, settingsSheet.getLastColumn()).getValues()[0];
-  const keyIndex = findHeaderIndex(headers, 'SettingKey') !== -1 ? findHeaderIndex(headers, 'SettingKey') : findHeaderIndex(headers, 'key');
-  const valueIndex = findHeaderIndex(headers, 'SettingValue') !== -1 ? findHeaderIndex(headers, 'SettingValue') : findHeaderIndex(headers, 'value');
-  if (keyIndex === -1 || valueIndex === -1) return settings;
+  const columnPairs = [
+    [findHeaderIndex(headers, 'SettingKey'), findHeaderIndex(headers, 'SettingValue')],
+    [findHeaderIndex(headers, 'key'), findHeaderIndex(headers, 'value')]
+  ].filter(pair => pair[0] !== -1 && pair[1] !== -1);
+  if (!columnPairs.length) return settings;
 
   values.forEach(row => {
-    const key = row[keyIndex];
-    const value = row[valueIndex];
-    if (key !== undefined && key !== null && key !== '') {
-      settings[key.toString()] = value !== undefined && value !== null ? value.toString() : '';
-    }
+    columnPairs.forEach(([keyIndex, valueIndex]) => {
+      const key = row[keyIndex];
+      const value = row[valueIndex];
+      if (key !== undefined && key !== null && key !== '') {
+        settings[key.toString()] = value !== undefined && value !== null ? value.toString() : '';
+      }
+    });
   });
   return settings;
 }

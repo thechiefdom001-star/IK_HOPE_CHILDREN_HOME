@@ -77,7 +77,7 @@ let state = {
   }
 };
 
-const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbw1ylUVZ9AKOAnf9sRkvp-riHSWbxyaWSmWN_BLJz7KNEeDk9bZZ2PkBAt-mYJh7Qed/exec';
+const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbwUjSrlUzjpHM5KstSyzR-CwDgd0pmg33xUEnCbdTj5A7yh3lsQVfmur3HRXlsmElgN/exec';
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const DEFAULT_PRINT_PROFILE = {
   name: 'OrphanCare Children Home',
@@ -652,7 +652,7 @@ function initApp() {
    state.googleSheetsUrl = localStorage.getItem('oms_google_sheets_url') || DEFAULT_GOOGLE_SHEETS_URL;
    
    const savedAdminOtpEmail = localStorage.getItem('oms_admin_otp_email');
-   state.adminOtpEmail = 'theesquire2020@gmail.com';
+   state.adminOtpEmail = savedAdminOtpEmail || DEFAULT_ADMIN_OTP_EMAIL;
    const adminEmailInput = document.getElementById('settings-admin-otp-email');
    if (adminEmailInput) adminEmailInput.value = state.adminOtpEmail;
    
@@ -915,8 +915,9 @@ async function handleAuthLogin() {
       if (result.success) {
         if (result.otpRequired) {
           state.pendingAdminRegistration = false;
+             updateAdminOtpPrompt(result.otpEmail, 'sign-in');
           switchAuthTab('otp');
-          showToast('Enter the verification code sent to the super admin email to finish signing in.', 'info');
+             showToast('Enter the verification code sent to the designated admin email to finish signing in.', 'info');
           return;
         }
         if (!result.user) throw new Error('The backend did not return a user after successful login.');
@@ -961,8 +962,12 @@ async function handleAuthSignUp() {
     showToast('All fields are required!', 'danger');
     return;
   }
-  
 
+  const isAdminRegistration = role.trim().toLowerCase() === 'admin';
+  if (isAdminRegistration && (!state.googleSheetsUrl || !state.googleSheetsUrl.trim())) {
+    showToast('Admin registration requires the cloud backend so the OTP can be sent and verified.', 'danger');
+    return;
+  }
   
   showHUD(true, 'Registering account...');
 
@@ -983,10 +988,15 @@ async function handleAuthSignUp() {
         role: role
       });
       if (result.success) {
+        if (isAdminRegistration && !result.otpRequired) {
+          showToast('Admin registration was blocked because the backend did not require OTP verification.', 'danger');
+          return;
+        }
         if (result.otpRequired) {
           state.pendingAdminRegistration = true;
+          updateAdminOtpPrompt(result.otpEmail, 'registration');
           switchAuthTab('otp');
-          showToast('Enter the 6-digit code sent to the super admin email to complete Admin registration.', 'info');
+          showToast('Enter the 6-digit code sent to the designated admin email to complete Admin registration.', 'info');
           document.getElementById('auth-signup-form').reset();
         } else {
           const userRecord = {
@@ -1007,8 +1017,13 @@ async function handleAuthSignUp() {
         showToast(result.error || 'Registration failed.', 'danger');
       }
     } catch (err) {
-      console.warn("Cloud registration failed, falling back to local mock storage.", err);
-      handleLocalSignUp(fullName, email, passwordHash, role);
+      if (isAdminRegistration) {
+        console.error('Admin registration requires successful cloud OTP delivery:', err);
+        showToast(`Admin registration was not completed because OTP verification is unavailable: ${err.message}`, 'danger');
+      } else {
+        console.warn("Cloud registration failed, falling back to local mock storage.", err);
+        handleLocalSignUp(fullName, email, passwordHash, role);
+      }
     } finally {
       showHUD(false);
     }
@@ -1019,6 +1034,11 @@ async function handleAuthSignUp() {
 }
 
 function handleLocalSignUp(fullName, email, passwordHash, role) {
+  if (String(role).trim().toLowerCase() === 'admin') {
+    showToast('Admin accounts must be registered through the cloud backend and verified by OTP.', 'danger');
+    return;
+  }
+
   if (!state.db.users) {
     state.db.users = [];
   }
@@ -1056,7 +1076,8 @@ async function handleAuthOTPVerify() {
     try {
       const result = await postCloudAction({
         action: 'verifyAdminOTP',
-        otp: otp
+        otp: otp,
+        purpose: state.pendingAdminRegistration ? 'registration' : 'login'
       });
       if (result.success && result.user) {
         state.pendingAdminRegistration = false;
@@ -1065,6 +1086,7 @@ async function handleAuthOTPVerify() {
       } else {
         showToast(result.error || 'Invalid or expired OTP code.', 'danger');
       }
+
     } catch (err) {
       console.warn('Cloud OTP verification failed.', err);
       showToast('OTP verification requires a cloud connection.', 'danger');
@@ -1075,6 +1097,14 @@ async function handleAuthOTPVerify() {
     showToast('OTP verification requires a cloud connection.', 'danger');
     showHUD(false);
   }
+}
+
+function updateAdminOtpPrompt(email, purpose) {
+  const prompt = document.getElementById('auth-otp-message');
+  if (!prompt) return;
+  const destination = email || state.adminOtpEmail || DEFAULT_ADMIN_OTP_EMAIL;
+  const action = purpose === 'registration' ? 'create the Admin account' : 'sign in';
+  prompt.textContent = `A one-time 6-digit verification code was sent to ${destination}. Enter it to ${action}.`;
 }
 
 function completeLoginFlow(options = {}) {
@@ -1748,6 +1778,7 @@ async function cloudSaveRecord(sheetName, record, keyColumn = 'id') {
       state.dbConnected = true;
       updateConnectionIndicator('online', 'Connected to Cloud');
       showToast(`${sheetName} record saved online!`, 'success');
+      return true;
     } catch (err) {
       console.error('Cloud save failed:', err);
       if (err.message.includes('CORS') || err.message.includes('Failed to fetch')) {
@@ -1755,9 +1786,11 @@ async function cloudSaveRecord(sheetName, record, keyColumn = 'id') {
       } else {
         showToast(`Cloud write failed: ${err.message}. Stored locally.`, 'warning');
       }
+      return false;
     }
   } else {
     showToast(`Stored locally inside offline workspace.`, 'info');
+    return false;
   }
 }
 
@@ -5110,10 +5143,23 @@ async function saveAdminOtpEmail() {
     return;
   }
 
+  const previousEmail = state.adminOtpEmail || DEFAULT_ADMIN_OTP_EMAIL;
+  const previousSettings = Array.isArray(state.db.app_settings)
+    ? state.db.app_settings.map(setting => ({ ...setting }))
+    : [];
+  const saved = await cloudSaveRecord('App_Settings', makeAppSetting('admin_otp_email', email), 'key');
+  if (!saved) {
+    state.db.app_settings = previousSettings;
+    state.adminOtpEmail = previousEmail;
+    localStorage.setItem('oms_admin_otp_email', previousEmail);
+    input.value = previousEmail;
+    renderActiveTab();
+    showToast('The OTP email was not changed. Connect to the cloud backend and try again.', 'danger');
+    return;
+  }
+
   state.adminOtpEmail = email;
   localStorage.setItem('oms_admin_otp_email', email);
-
-  await cloudSaveRecord('App_Settings', makeAppSetting('admin_otp_email', email), 'key');
   showToast(`Admin OTP email updated to ${email}`, 'success');
 }
 

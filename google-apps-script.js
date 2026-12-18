@@ -41,6 +41,8 @@ const ORPHANAGE_NAME = "OrphanCare Children Home"; // Change this to your orphan
 const CACHE_TTL   = 120;            // Cache lifetime in seconds (2 minutes)
 const CACHE_PFX   = "OMS_V4_";     // Cache key namespace — bump version to bust all caches
 const LOW_STOCK_THRESHOLD = 10;     // Units below this trigger a low-stock email alert
+const ADMIN_REGISTRATION_OTP_KEY = "OMS_ADMIN_REGISTRATION_OTP_V1";
+const ADMIN_REGISTRATION_PENDING_KEY = "OMS_ADMIN_REGISTRATION_PENDING_V1";
 
 function getDatabaseSpreadsheet() {
   const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
@@ -351,7 +353,8 @@ function registerUser(ss, body) {
   const email    = (body.email    || "").trim().toLowerCase();
   const password = (body.password || "").trim();
   const fullName = (body.fullName || "").trim();
-  const role     = body.role || "Donor-Viewer";
+  const requestedRole = String(body.role || "Donor-Viewer").trim();
+  const role = requestedRole.toLowerCase() === "admin" ? "Admin" : requestedRole;
 
   if (!email || !password || !fullName) {
     return err("All fields (email, password, fullName) are required.");
@@ -379,33 +382,43 @@ function registerUser(ss, body) {
 
   // Admin accounts require one-time OTP approval before the account is created
   if (role === "Admin") {
+    const otpEmail = getDesignatedAdminOtpEmail(ss);
     const otp = String(Math.floor(100000 + Math.random() * 900000));
     const cache = CacheService.getScriptCache();
+    const cooldownKey = "OMS_ADMIN_REGISTRATION_COOLDOWN_" + otpEmail;
+    if (cache.get(cooldownKey)) {
+      return err("An Admin verification code was sent recently. Wait one minute before requesting another.");
+    }
     const pending = JSON.stringify({
       email: email,
       passwordHash: hashPassword(password),
       fullName: fullName,
-      role: role
+      role: role,
+      otpEmail: otpEmail
     });
-    cache.put("OTP_REG_" + ADMIN_EMAIL, otp, 300);
-    cache.put("OTP_REG_PENDING_" + ADMIN_EMAIL, pending, 300);
+    cache.put(ADMIN_REGISTRATION_OTP_KEY, otp, 300);
+    cache.put(ADMIN_REGISTRATION_PENDING_KEY, pending, 300);
+    cache.put(cooldownKey, "1", 60);
 
     try {
       MailApp.sendEmail({
-        to:      ADMIN_EMAIL,
-        subject: "🔐 OrphanCare Cloud — Admin Registration Verification Code",
-        body:    buildAdminRegistrationOTPEmail(fullName, email, otp)
+        to:      otpEmail,
+        subject: "Admin Registration Verification Code",
+        body:    "An Admin registration was requested for " + email + " (" + fullName + ").\n\n" +
+          "Verification code: " + otp + "\nThis code expires in five minutes. Do not share it if you did not authorize this request."
       });
     } catch (mailErr) {
-      cache.remove("OTP_REG_" + ADMIN_EMAIL);
-      cache.remove("OTP_REG_PENDING_" + ADMIN_EMAIL);
+      cache.remove(ADMIN_REGISTRATION_OTP_KEY);
+      cache.remove(ADMIN_REGISTRATION_PENDING_KEY);
+      cache.remove(cooldownKey);
       return err("Could not send OTP email: " + mailErr.toString());
     }
 
     return ok({
       otpRequired: true,
-      message: "OTP sent to super admin email. Enter the code to complete Admin registration.",
-      otpEmail: ADMIN_EMAIL
+      otpPurpose: "registration",
+      message: "OTP sent to the designated admin email. Verify the code to complete Admin registration.",
+      otpEmail: otpEmail
     });
   }
 
@@ -476,8 +489,8 @@ function loginUser(ss, body) {
 function verifyAdminOTP(ss, body) {
   const otp   = (body.otp || "").trim();
   const cache = CacheService.getScriptCache();
-  const stored = cache.get("OTP_REG_" + ADMIN_EMAIL);
-  const pendingJson = cache.get("OTP_REG_PENDING_" + ADMIN_EMAIL);
+  const stored = cache.get(ADMIN_REGISTRATION_OTP_KEY);
+  const pendingJson = cache.get(ADMIN_REGISTRATION_PENDING_KEY);
 
   if (!otp)              return err("Verification code is required.");
   if (!stored || !pendingJson) {
@@ -492,9 +505,6 @@ function verifyAdminOTP(ss, body) {
     return err("Registration session is invalid. Please sign up again.");
   }
 
-  cache.remove("OTP_REG_" + ADMIN_EMAIL);
-  cache.remove("OTP_REG_PENDING_" + ADMIN_EMAIL);
-
   const sheetsMap = buildSheetsMap(ss);
   const sheet     = getOrCreateSheet(ss, "Users", sheetsMap);
   const rows      = sheet.getDataRange().getValues();
@@ -503,6 +513,8 @@ function verifyAdminOTP(ss, body) {
 
   for (let i = 1; i < rows.length; i++) {
     if (rows[i][emailIdx].toString().toLowerCase() === pending.email) {
+      cache.remove(ADMIN_REGISTRATION_OTP_KEY);
+      cache.remove(ADMIN_REGISTRATION_PENDING_KEY);
       return err("This email is already registered. Please sign in.");
     }
   }
@@ -518,19 +530,48 @@ function verifyAdminOTP(ss, body) {
 
   sheet.appendRow(newRow);
   evictCache("Users");
+  cache.remove(ADMIN_REGISTRATION_OTP_KEY);
+  cache.remove(ADMIN_REGISTRATION_PENDING_KEY);
 
   try {
     MailApp.sendEmail({
-      to:      pending.email,
-      subject: "🏠 Welcome to OrphanCare Cloud — Admin Registration Confirmed",
-      body:    buildWelcomeEmail(pending.fullName, "Admin")
+      to: pending.email,
+      subject: "Admin Registration Confirmed",
+      body: "Hello " + pending.fullName + ",\n\nYour Admin account registration has been verified and completed."
     });
-  } catch (_) { /* non-fatal */ }
+  } catch (mailError) {
+    console.warn("Could not send Admin registration confirmation email:", mailError.toString());
+  }
 
   return ok({
     registrationComplete: true,
     user: { email: pending.email, role: "Admin", fullName: pending.fullName }
   });
+}
+
+function getDesignatedAdminOtpEmail(ss) {
+  const sheet = resolveDatabaseSpreadsheet(ss).getSheetByName("App_Settings");
+  if (!sheet || sheet.getLastRow() <= 1) return ADMIN_EMAIL;
+
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0].map(header => String(header).trim().toLowerCase());
+  const columnPairs = [
+    [headers.indexOf("key"), headers.indexOf("value")],
+    [headers.indexOf("settingkey"), headers.indexOf("settingvalue")]
+  ].filter(pair => pair[0] >= 0 && pair[1] >= 0);
+  if (!columnPairs.length) return ADMIN_EMAIL;
+
+  for (let rowIndex = values.length - 1; rowIndex > 0; rowIndex--) {
+    for (const [keyIndex, valueIndex] of columnPairs) {
+      if (String(values[rowIndex][keyIndex] || "").trim().toLowerCase() !== "admin_otp_email") continue;
+      const email = String(values[rowIndex][valueIndex] || "").trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new Error("The designated admin OTP email setting is invalid.");
+      }
+      return email;
+    }
+  }
+  return ADMIN_EMAIL;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1217,6 +1258,8 @@ function evictAllCache() {
     // Also remove OTP keys if present
     CacheService.getScriptCache().remove("OTP_REG_" + ADMIN_EMAIL);
     CacheService.getScriptCache().remove("OTP_REG_PENDING_" + ADMIN_EMAIL);
+    CacheService.getScriptCache().remove(ADMIN_REGISTRATION_OTP_KEY);
+    CacheService.getScriptCache().remove(ADMIN_REGISTRATION_PENDING_KEY);
   } catch (_) {}
 }
 
