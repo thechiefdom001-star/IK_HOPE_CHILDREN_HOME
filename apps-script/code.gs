@@ -117,6 +117,10 @@ function doPost(e) {
       return jsonResponse(saveRecord(ss, data));
     }
 
+    if (data.action === 'saveBudgetProposals') {
+      return jsonResponse(saveBudgetProposals(ss, data.proposals));
+    }
+
     if (data.action === 'bulkSave') {
       return jsonResponse(bulkSave(ss, data));
     }
@@ -199,7 +203,7 @@ function createSheetWithHeaders(ss, sheetName) {
   if (!ss) ss = getDatabaseSpreadsheet();
 
   const sheetConfig = {
-    'Children': ['ID', 'FullName', 'DateOfBirth', 'Gender', 'AdmissionDate', 'Status', 'RoomID', 'BedNumber', 'GuardianName', 'GuardianContact', 'MedicalNotes', 'PortraitUrl', 'LastModified'],
+    'Children': ['ID', 'FullName', 'DateOfBirth', 'Gender', 'AdmissionDate', 'Status', 'RoomID', 'BedNumber', 'GuardianName', 'GuardianContact', 'MedicalNotes', 'PortraitUrl', 'SleepingInSchool', 'SchoolStatus', 'LastModified'],
     'Rooms': ['ID', 'RoomNumber', 'Capacity', 'CurrentOccupancy', 'RoomType', 'Floor', 'Supervisor', 'Notes', 'LastModified'],
     'Food_Inventory': ['ID', 'ItemName', 'Category', 'Quantity', 'Unit', 'ExpiryDate', 'Supplier', 'CostPerUnit', 'LastModified'],
     'Daily_Meals': ['ID', 'Date', 'MealType', 'MenuItems', 'PreparedBy', 'ServedCount', 'Notes', 'LastModified'],
@@ -229,13 +233,22 @@ function createSheetWithHeaders(ss, sheetName) {
 /**
  * Save record to specific sheet (multi-sheet support)
  */
-function saveRecord(ss, data) {
+function saveRecord(ss, data, childLockHeld) {
   const sheetName = data.sheetName;
   const record = data.record;
   const keyColumn = data.keyColumn || 'id';
   
   if (!sheetName || !record) {
     return { success: false, error: 'saveRecord requires: sheetName, record' };
+  }
+  if (sheetName === 'Children' && !childLockHeld) {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      return saveRecord(ss, data, true);
+    } finally {
+      lock.releaseLock();
+    }
   }
   
   let sheet = ss.getSheetByName(sheetName);
@@ -265,6 +278,10 @@ function saveRecord(ss, data) {
   const keyValue = getValueByKeyVariants(record, keyColumn);
   if (keyValue === undefined || keyValue === null || keyValue === '') {
     return { success: false, error: 'Missing key value for column: ' + keyColumn };
+  }
+  if (sheetName === 'Children') {
+    const bedConflict = findChildBedConflict(ss, record, keyValue);
+    if (bedConflict) return { success: false, error: bedConflict };
   }
   const dataRange = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn());
   const values = dataRange.getValues();
@@ -303,6 +320,81 @@ function saveRecord(ss, data) {
     const newValues = headerRow.map(header => Object.prototype.hasOwnProperty.call(record, header) ? record[header] : '');
     sheet.appendRow(newValues);
     return { success: true, message: 'Record created', operation: 'create', sheetName: sheetName, id: record.ID };
+  }
+}
+
+function findChildBedConflict(ss, record, currentId) {
+  const field = (item, names) => {
+    for (const name of names) {
+      const actual = Object.keys(item).find(key => key.toLowerCase() === name.toLowerCase());
+      if (actual && item[actual] !== '' && item[actual] !== null && item[actual] !== undefined) return item[actual];
+    }
+    return '';
+  };
+  const room = String(field(record, ['RoomID', 'roomNumber', 'RoomNumber'])).trim().toLowerCase();
+  const bed = String(field(record, ['BedNumber', 'bedNumber'])).trim().toLowerCase();
+  const sleepingValue = field(record, ['SleepingInSchool', 'sleepingInSchool', 'sleepingAtHome']);
+  const sleeping = sleepingValue === '' || !['false', 'no', '0'].includes(String(sleepingValue).toLowerCase());
+  if (!room || !bed || !sleeping || String(field(record, ['Status', 'status'])).toLowerCase() === 'discharged') return '';
+
+  const children = ss.getSheetByName('Children');
+  if (!children || children.getLastRow() <= 1) return '';
+  const values = children.getDataRange().getValues();
+  const headers = values[0];
+  for (let rowIndex = 1; rowIndex < values.length; rowIndex++) {
+    const child = {};
+    headers.forEach((header, columnIndex) => { child[header] = values[rowIndex][columnIndex]; });
+    if (String(field(child, ['ID', 'id'])) === String(currentId)) continue;
+    if (String(field(child, ['Status', 'status'])).toLowerCase() === 'discharged') continue;
+    const assignedSleepingValue = field(child, ['SleepingInSchool', 'sleepingInSchool', 'sleepingAtHome']);
+    const assignedSleeping = assignedSleepingValue === '' ||
+      !['false', 'no', '0'].includes(String(assignedSleepingValue).toLowerCase());
+    if (!assignedSleeping) continue;
+    const assignedRoom = String(field(child, ['RoomID', 'roomNumber', 'RoomNumber'])).trim().toLowerCase();
+    const assignedBed = String(field(child, ['BedNumber', 'bedNumber'])).trim().toLowerCase();
+    if (assignedRoom === room && assignedBed === bed) {
+      return 'That room and bed are already assigned to another child.';
+    }
+  }
+  return '';
+}
+
+function saveBudgetProposals(ss, proposals) {
+  if (!Array.isArray(proposals)) {
+    return { success: false, error: 'saveBudgetProposals requires a proposals array.' };
+  }
+  const sheetName = 'Budget_Proposals';
+  let sheet = ss.getSheetByName(sheetName);
+  if (!sheet) sheet = createSheetWithHeaders(ss, sheetName);
+  let headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const expectedHeaders = ['id', 'category', 'amount', 'spent', 'period', 'notes', 'updatedAt'];
+  const missingHeaders = expectedHeaders.filter(header => !headers.includes(header));
+  if (missingHeaders.length) {
+    sheet.getRange(1, headers.length + 1, 1, missingHeaders.length).setValues([missingHeaders]);
+    headers = headers.concat(missingHeaders);
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const lastRow = sheet.getLastRow();
+    if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).clearContent();
+    if (proposals.length) {
+      const rows = proposals.map(proposal => headers.map(header => {
+        const key = Object.keys(proposal || {}).find(name => name.toLowerCase() === header.toLowerCase());
+        return key ? proposal[key] : '';
+      }));
+      sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+    }
+    const settingResult = saveRecord(ss, {
+      sheetName: 'App_Settings',
+      keyColumn: 'key',
+      record: { key: 'budget_allocations_json', value: JSON.stringify(proposals) }
+    });
+    if (!settingResult.success) return settingResult;
+    clearCache();
+    return { success: true, savedCount: proposals.length };
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -767,7 +859,7 @@ function runSetup(ss) {
   const sheets = [
     {
       name: 'Children',
-      headers: ['ID', 'FullName', 'DateOfBirth', 'Gender', 'AdmissionDate', 'Status', 'RoomID', 'BedNumber', 'GuardianName', 'GuardianContact', 'MedicalNotes', 'PortraitUrl', 'LastModified']
+      headers: ['ID', 'FullName', 'DateOfBirth', 'Gender', 'AdmissionDate', 'Status', 'RoomID', 'BedNumber', 'GuardianName', 'GuardianContact', 'MedicalNotes', 'PortraitUrl', 'SleepingInSchool', 'SchoolStatus', 'LastModified']
     },
     {
       name: 'Rooms',

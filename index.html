@@ -1068,14 +1068,31 @@
           
           <div class="form-group">
             <label for="child-form-room">Assigned Dormitory Room</label>
-            <select id="child-form-room" class="form-select">
+            <select id="child-form-room" class="form-select" onchange="updateChildBedWarning()">
               <!-- Dynamically populated rooms -->
             </select>
           </div>
           
           <div class="form-group">
             <label for="child-form-bed">Assigned Bed Number</label>
-            <input type="number" id="child-form-bed" class="form-input" value="1" min="1">
+            <input type="number" id="child-form-bed" class="form-input" value="1" min="1" oninput="updateChildBedWarning()">
+            <small id="child-bed-warning" role="alert" style="display:none;color:var(--danger,#dc2626);font-weight:600"></small>
+          </div>
+
+          <div class="form-group">
+            <label for="child-form-sleeping">Does the child sleep here?</label>
+            <select id="child-form-sleeping" class="form-select" onchange="updateChildBedControls()">
+              <option value="true">Yes</option>
+              <option value="false">No (does not sleep here)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="child-form-school-status">School Status</label>
+            <select id="child-form-school-status" class="form-select">
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+            </select>
           </div>
 
           <div class="form-group form-group-full">
@@ -1088,7 +1105,7 @@
           
           <div class="form-group form-group-full">
             <label for="child-form-status">Enrolled System Status</label>
-            <select id="child-form-status" class="form-select">
+            <select id="child-form-status" class="form-select" onchange="updateChildBedWarning()">
               <option value="Active">Active (Living in Institution)</option>
               <option value="Discharged">Discharged (Reunited with Family/Adopted)</option>
             </select>
@@ -1794,7 +1811,7 @@ function getOrphanageName() {
  */
 const SCHEMAS = {
   &quot;Users&quot;:            [&quot;email&quot;, &quot;passwordHash&quot;, &quot;role&quot;, &quot;fullName&quot;, &quot;createdDate&quot;],
-  &quot;Children&quot;:         [&quot;id&quot;, &quot;name&quot;, &quot;age&quot;, &quot;gender&quot;, &quot;entryDate&quot;, &quot;guardianName&quot;, &quot;guardianPhone&quot;, &quot;roomNumber&quot;, &quot;bedNumber&quot;, &quot;status&quot;, &quot;portraitUrl&quot;],
+  &quot;Children&quot;:         [&quot;id&quot;, &quot;name&quot;, &quot;age&quot;, &quot;gender&quot;, &quot;entryDate&quot;, &quot;guardianName&quot;, &quot;guardianPhone&quot;, &quot;roomNumber&quot;, &quot;bedNumber&quot;, &quot;status&quot;, &quot;portraitUrl&quot;, &quot;sleepingInSchool&quot;, &quot;schoolStatus&quot;],
   &quot;Rooms&quot;:            [&quot;roomNumber&quot;, &quot;capacity&quot;, &quot;occupancy&quot;, &quot;genderType&quot;, &quot;notes&quot;],
   &quot;Food_Inventory&quot;:   [&quot;id&quot;, &quot;itemName&quot;, &quot;category&quot;, &quot;stockIn&quot;, &quot;stockOut&quot;, &quot;currentStock&quot;, &quot;unit&quot;, &quot;expiryDate&quot;, &quot;wastage&quot;, &quot;notes&quot;],
   &quot;Daily_Meals&quot;:      [&quot;id&quot;, &quot;date&quot;, &quot;mealType&quot;, &quot;plannedItems&quot;, &quot;calories&quot;, &quot;proteins&quot;, &quot;carbs&quot;, &quot;fats&quot;, &quot;costPerChild&quot;, &quot;notes&quot;],
@@ -1921,6 +1938,7 @@ function doPost(e) {
 
       // ── CRUD ──────────────────────────────────────────────
       case &quot;saveRecord&quot;:      response = saveRecord(ss, body); break;
+      case &quot;saveBudgetProposals&quot;: response = saveBudgetProposals(ss, body.proposals); break;
       case &quot;deleteRecord&quot;:    response = deleteRecord(ss, body); break;
       case &quot;bulkSave&quot;:        response = bulkSave(ss, body); break;
 
@@ -2309,7 +2327,7 @@ function ensureSheetSchemaHeaders(sheet, sheetName) {
   return headers;
 }
 
-function saveRecord(ss, body) {
+function saveRecord(ss, body, childLockHeld) {
   const sheetName = body.sheetName;
   const record    = body.record;
 
@@ -2318,6 +2336,15 @@ function saveRecord(ss, body) {
   }
   if (!SCHEMAS[sheetName]) {
     return err(&quot;Unknown sheet: &quot; + sheetName);
+  }
+  if (sheetName === &quot;Children&quot; &amp;&amp; !childLockHeld) {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      return saveRecord(ss, body, true);
+    } finally {
+      lock.releaseLock();
+    }
   }
 
   // Use the canonical primary key column from SCHEMAS/PRIMARY_KEYS
@@ -2388,6 +2415,11 @@ function saveRecord(ss, body) {
     }
   }
 
+  if (sheetName === &quot;Children&quot;) {
+    const bedConflict = findChildBedConflict(allValues, headers, record, keyValue);
+    if (bedConflict) return err(bedConflict);
+  }
+
   if (rowAction === &quot;update&quot;) {
     // Batch write — single API call for the entire row
     sheet.getRange(rowNum, 1, 1, headers.length).setValues([rowValues]);
@@ -2405,6 +2437,75 @@ function saveRecord(ss, body) {
     operation: rowAction,
     keyValue : keyValue
   });
+}
+
+function findChildBedConflict(allValues, headers, record, currentId) {
+  const field = (item, names) =&gt; {
+    for (const name of names) {
+      const actual = Object.keys(item).find(key =&gt; key.toLowerCase() === name.toLowerCase());
+      if (actual &amp;&amp; item[actual] !== &quot;&quot; &amp;&amp; item[actual] !== null &amp;&amp; item[actual] !== undefined) return item[actual];
+    }
+    return &quot;&quot;;
+  };
+  const room = String(field(record, [&quot;roomNumber&quot;, &quot;RoomID&quot;, &quot;RoomNumber&quot;])).trim().toLowerCase();
+  const bed = String(field(record, [&quot;bedNumber&quot;, &quot;BedNumber&quot;])).trim().toLowerCase();
+  const sleepingValue = field(record, [&quot;sleepingInSchool&quot;, &quot;SleepingInSchool&quot;, &quot;sleepingAtHome&quot;]);
+  const sleeping = sleepingValue === &quot;&quot; || ![&quot;false&quot;, &quot;no&quot;, &quot;0&quot;].includes(String(sleepingValue).toLowerCase());
+  if (!room || !bed || !sleeping || String(field(record, [&quot;status&quot;, &quot;Status&quot;])).toLowerCase() === &quot;discharged&quot;) return &quot;&quot;;
+
+  const keyIndex = headers.findIndex(header =&gt; header.toLowerCase() === &quot;id&quot;);
+  const roomIndex = headers.findIndex(header =&gt; [&quot;roomnumber&quot;, &quot;roomid&quot;].includes(header.toLowerCase()));
+  const bedIndex = headers.findIndex(header =&gt; header.toLowerCase() === &quot;bednumber&quot;);
+  const statusIndex = headers.findIndex(header =&gt; header.toLowerCase() === &quot;status&quot;);
+  const sleepingIndex = headers.findIndex(header =&gt; [&quot;sleepinginschool&quot;, &quot;sleepingathome&quot;].includes(header.toLowerCase()));
+  for (let i = 1; i &lt; allValues.length; i++) {
+    const row = allValues[i];
+    if (keyIndex &gt;= 0 &amp;&amp; String(row[keyIndex]) === String(currentId)) continue;
+    if (statusIndex &gt;= 0 &amp;&amp; String(row[statusIndex]).toLowerCase() === &quot;discharged&quot;) continue;
+    const assignedSleeping = sleepingIndex &lt; 0 || row[sleepingIndex] === &quot;&quot; ||
+      ![&quot;false&quot;, &quot;no&quot;, &quot;0&quot;].includes(String(row[sleepingIndex]).toLowerCase());
+    if (!assignedSleeping) continue;
+    if (roomIndex &gt;= 0 &amp;&amp; bedIndex &gt;= 0 &amp;&amp;
+        String(row[roomIndex]).trim().toLowerCase() === room &amp;&amp;
+        String(row[bedIndex]).trim().toLowerCase() === bed) {
+      return &quot;That room and bed are already assigned to another child.&quot;;
+    }
+  }
+  return &quot;&quot;;
+}
+
+function saveBudgetProposals(ss, proposals) {
+  if (!Array.isArray(proposals)) return err(&quot;saveBudgetProposals requires a proposals array.&quot;);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sheetsMap = buildSheetsMap(ss);
+    const sheet = getOrCreateSheet(ss, &quot;Budget_Proposals&quot;, sheetsMap);
+    const headers = ensureSheetSchemaHeaders(sheet, &quot;Budget_Proposals&quot;);
+    const lastRow = sheet.getLastRow();
+    if (lastRow &gt; 1) sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).clearContent();
+    if (proposals.length) {
+      const rows = proposals.map(proposal =&gt; headers.map(header =&gt; {
+        const key = Object.keys(proposal || {}).find(name =&gt; name.toLowerCase() === header.toLowerCase());
+        return key ? proposal[key] : &quot;&quot;;
+      }));
+      sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+    }
+    const settingResult = saveRecord(ss, {
+      sheetName: &quot;App_Settings&quot;,
+      keyColumn: &quot;key&quot;,
+      record: {
+        key: &quot;budget_allocations_json&quot;,
+        value: JSON.stringify(proposals)
+      }
+    });
+    if (!settingResult || !settingResult.success) return settingResult || err(&quot;Could not save budget compatibility data.&quot;);
+    evictCache(&quot;Budget_Proposals&quot;);
+    evictCache(&quot;App_Settings&quot;);
+    return ok({ savedCount: proposals.length });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**

@@ -79,7 +79,7 @@ let state = {
   }
 };
 
-const DEFAULT_GOOGLE_SHEETS_URL = 'AKfycbw1ylUVZ9AKOAnf9sRkvp-riHSWbxyaWSmWN_BLJz7KNEeDk9bZZ2PkBAt-mYJh7Qed';
+const DEFAULT_GOOGLE_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbwUjSrlUzjpHM5KstSyzR-CwDgd0pmg33xUEnCbdTj5A7yh3lsQVfmur3HRXlsmElgN/exec';
 const DEFAULT_ADMIN_OTP_EMAIL = 'theesquire2020@gmail.com';
 const DEFAULT_PRINT_PROFILE = {
   name: 'OrphanCare Children Home',
@@ -1432,6 +1432,10 @@ function normalizeData(sheetName, data) {
         AdmissionDate: item.AdmissionDate || item.entryDate,
         status: item.Status || item.status || 'Active',
         Status: item.Status || item.status || 'Active',
+        sleepingInSchool: item.SleepingInSchool ?? item.sleepingInSchool ?? item.sleepingAtHome,
+        SleepingInSchool: item.SleepingInSchool ?? item.sleepingInSchool ?? item.sleepingAtHome,
+        schoolStatus: item.SchoolStatus || item.schoolStatus || 'Active',
+        SchoolStatus: item.SchoolStatus || item.schoolStatus || 'Active',
         roomNumber: item.RoomID || item.roomNumber || item.RoomNumber,
         RoomID: item.RoomID || item.roomNumber || item.RoomNumber,
         RoomNumber: item.RoomID || item.roomNumber || item.RoomNumber,
@@ -2304,8 +2308,18 @@ function getChildView(child) {
     roomNumber: child.RoomID || child.roomNumber || child.RoomNumber || '',
     bedNumber: child.BedNumber || child.bedNumber || '',
     status: child.Status || child.status || 'Unknown',
+    sleepingInSchool: child.SleepingInSchool ?? child.sleepingInSchool ?? child.sleepingAtHome,
+    schoolStatus: child.SchoolStatus || child.schoolStatus || 'Active',
     portraitUrl: child.PortraitUrl || child.Portrait || child.portraitUrl || child.portrait || ''
   };
+}
+
+function childSleepsAtHome(child) {
+  const value = child.sleepingInSchool;
+  if (value === undefined || value === null || value === '') {
+    return !!(child.roomNumber && child.bedNumber);
+  }
+  return value === true || String(value).toLowerCase() === 'true' || String(value) === '1';
 }
 
 function getRoomView(room) {
@@ -2655,6 +2669,7 @@ function renderHomeTab() {
     `;
      
     const badgeClass = child.status === 'Active' ? 'badge-success' : 'badge-danger';
+    const sleepingInSchool = childSleepsAtHome(child);
      
     const tr = document.createElement('tr');
     tr.innerHTML = `
@@ -2664,8 +2679,11 @@ function renderHomeTab() {
       <td>${child.gender}</td>
       <td>${child.entryDate || '-'}</td>
       <td>${state.currentUser.role === 'Donor-Viewer' ? '<span class="text-muted">[Hidden]</span>' : guardianLabel}</td>
-      <td><span class="badge badge-info">Room ${child.roomNumber || '-'} (Bed ${bedLabel})</span></td>
-      <td><span class="badge ${badgeClass}">${child.status}</span></td>
+      <td>${sleepingInSchool
+        ? `<span class="badge badge-info">Room ${child.roomNumber || '-'} (Bed ${bedLabel})</span>`
+        : '<span class="badge badge-info">Not sleeping here</span>'}</td>
+      <td><span class="badge ${badgeClass}">${child.status}</span><br>
+        <span class="badge ${child.schoolStatus === 'Inactive' ? 'badge-danger' : 'badge-success'}">School: ${escapeHtml(child.schoolStatus)}</span></td>
       <td>
         <div style="display:flex; gap:6px">
           ${actionButtons}
@@ -2843,7 +2861,7 @@ function showAddChildModal() {
   
   // Populate room numbers select dynamically
   const roomSelect = document.getElementById('child-form-room');
-  roomSelect.innerHTML = '';
+  roomSelect.innerHTML = '<option value="">Select a room</option>';
   state.db.rooms.forEach(r => {
     const room = getRoomView(r);
     roomSelect.innerHTML += `<option value="${room.roomNumber}">Room ${room.roomNumber} (${room.genderType})</option>`;
@@ -2851,6 +2869,9 @@ function showAddChildModal() {
   
   document.getElementById('child-form-bed').value = '1';
   document.getElementById('child-form-status').value = 'Active';
+  document.getElementById('child-form-sleeping').value = 'true';
+  document.getElementById('child-form-school-status').value = 'Active';
+  updateChildBedControls();
   document.getElementById('child-form-photo').value = '';
   updateChildPortraitPreview('');
   
@@ -2873,7 +2894,7 @@ function editChildModal(id) {
   document.getElementById('child-form-phone').value = childView.guardianPhone;
   
   const roomSelect = document.getElementById('child-form-room');
-  roomSelect.innerHTML = '';
+  roomSelect.innerHTML = '<option value="">Select a room</option>';
   state.db.rooms.forEach(r => {
     const room = getRoomView(r);
     const childRoomNum = childView.roomNumber;
@@ -2883,14 +2904,60 @@ function editChildModal(id) {
   
   document.getElementById('child-form-bed').value = childView.bedNumber || '';
   document.getElementById('child-form-status').value = childView.status;
+  document.getElementById('child-form-sleeping').value = childSleepsAtHome(childView) ? 'true' : 'false';
+  document.getElementById('child-form-school-status').value = childView.schoolStatus || 'Active';
+  updateChildBedControls();
   document.getElementById('child-form-photo').value = '';
   updateChildPortraitPreview(state.pendingChildPortraitDataUrl);
   
   openModal('child-modal');
 }
 
+function updateChildBedControls() {
+  const sleeping = document.getElementById('child-form-sleeping').value === 'true';
+  document.getElementById('child-form-room').disabled = !sleeping;
+  document.getElementById('child-form-bed').disabled = !sleeping;
+  updateChildBedWarning();
+}
+
+function updateChildBedWarning() {
+  const warning = document.getElementById('child-bed-warning');
+  if (!warning) return true;
+  const sleeping = document.getElementById('child-form-sleeping').value === 'true';
+  const roomNumber = document.getElementById('child-form-room').value.trim();
+  const bedNumber = document.getElementById('child-form-bed').value.trim();
+  const systemStatus = document.getElementById('child-form-status').value;
+  if (!sleeping || systemStatus === 'Discharged' || !roomNumber || !bedNumber) {
+    warning.textContent = '';
+    warning.style.display = 'none';
+    return true;
+  }
+
+  const childId = document.getElementById('child-form-id').value;
+  const conflict = state.db.children.find(rawChild => {
+    const child = getChildView(rawChild);
+    if (String(child.id) === String(childId) || String(child.status).toLowerCase() === 'discharged') return false;
+    const childSleeping = childSleepsAtHome(child);
+    return childSleeping &&
+      String(child.roomNumber).trim().toLowerCase() === roomNumber.toLowerCase() &&
+      String(child.bedNumber).trim().toLowerCase() === bedNumber.toLowerCase();
+  });
+
+  if (conflict) {
+    warning.textContent = `Bed ${bedNumber} in Room ${roomNumber} is already assigned to ${getChildView(conflict).name}. Choose another bed.`;
+    warning.style.display = 'block';
+    return false;
+  }
+  warning.textContent = '';
+  warning.style.display = 'none';
+  return true;
+}
+
 async function saveChildSubmit() {
-  const roomId = document.getElementById('child-form-room').value;
+  const sleepingInSchool = document.getElementById('child-form-sleeping').value === 'true';
+  if (!updateChildBedWarning()) return;
+  const roomId = sleepingInSchool ? document.getElementById('child-form-room').value : '';
+  const bedNumber = sleepingInSchool ? document.getElementById('child-form-bed').value : '';
   const childId = document.getElementById('child-form-id').value;
   const childName = document.getElementById('child-form-name').value;
   const portraitUrl = state.pendingChildPortraitDataUrl || '';
@@ -2907,10 +2974,14 @@ async function saveChildSubmit() {
     entryDate: document.getElementById('child-form-entry').value,
     Status: document.getElementById('child-form-status').value,
     status: document.getElementById('child-form-status').value,
+    SleepingInSchool: sleepingInSchool,
+    sleepingInSchool: sleepingInSchool,
+    SchoolStatus: document.getElementById('child-form-school-status').value,
+    schoolStatus: document.getElementById('child-form-school-status').value,
     RoomID: roomId,
     roomNumber: roomId,
-    BedNumber: document.getElementById('child-form-bed').value,
-    bedNumber: document.getElementById('child-form-bed').value,
+    BedNumber: bedNumber,
+    bedNumber: bedNumber,
     GuardianName: document.getElementById('child-form-guardian').value,
     guardianName: document.getElementById('child-form-guardian').value,
     GuardianContact: document.getElementById('child-form-phone').value,
@@ -2928,8 +2999,37 @@ async function saveChildSubmit() {
     return;
   }
   
+  if (sleepingInSchool && (!roomId || !bedNumber)) {
+    showToast('Choose a room and bed for a child sleeping at the home.', 'warning');
+    return;
+  }
+
+  if (state.googleSheetsUrl && state.googleSheetsUrl.trim() !== '') {
+    try {
+      const result = await postCloudAction({
+        action: 'saveRecord',
+        sheetName: 'Children',
+        record,
+        keyColumn: 'ID'
+      });
+      if (!result || !result.success) {
+        if (result && /bed|room/i.test(result.error || '')) {
+          showToast(result.error, 'warning');
+        } else {
+          showToast(result && result.error ? result.error : 'The cloud backend did not confirm the child record.', 'danger');
+        }
+        return;
+      }
+      state.dbConnected = true;
+      updateConnectionIndicator('online', 'Connected to Cloud');
+    } catch (error) {
+      console.error('Unable to save child record to cloud:', error);
+      showToast(`Child record was not saved to the shared sheet: ${error.message}`, 'danger');
+      return;
+    }
+  }
+
   closeModal();
-  await cloudSaveRecord('Children', record, 'ID');
   
   // Also save to local state
   const normalizedRecord = normalizeData('children', [record])[0];
@@ -2945,6 +3045,11 @@ async function saveChildSubmit() {
   state.pendingChildPortraitDataUrl = '';
   document.getElementById('child-form-photo').value = '';
   updateChildPortraitPreview('');
+  if (!state.googleSheetsUrl || state.googleSheetsUrl.trim() === '') {
+    showToast('Child record saved locally only. Connect the shared sheet to sync it across devices.', 'warning');
+  } else {
+    showToast('Child record saved to the shared sheet.', 'success');
+  }
   renderHomeTab();
 }
 
@@ -4689,45 +4794,12 @@ async function saveBudgetAllocation() {
 }
 
 async function persistBudgetProposals(proposals) {
-  const savedIds = new Set();
-  for (const proposal of proposals) {
-    const result = await postCloudAction({
-      action: 'saveRecord',
-      sheetName: 'Budget_Proposals',
-      record: proposal,
-      keyColumn: 'id'
-    });
-    if (!result || !result.success) {
-      throw new Error(result && result.error ? result.error : 'The backend did not confirm the proposal save.');
-    }
-    savedIds.add(String(proposal.id));
-  }
-
-  const currentProposals = Array.isArray(state.db.budget_proposals) ? state.db.budget_proposals : [];
-  for (const current of currentProposals) {
-    const currentId = String(current.id || current.ID || '');
-    if (!currentId || savedIds.has(currentId)) continue;
-    const result = await postCloudAction({
-      action: 'deleteRecord',
-      sheetName: 'Budget_Proposals',
-      keyColumn: 'id',
-      keyValue: currentId
-    });
-    if (!result || !result.success) {
-      throw new Error(result && result.error ? result.error : 'The backend did not confirm removal of a proposal.');
-    }
-  }
-
-  const settingsResult = await postCloudAction({
-    action: 'saveRecord',
-    sheetName: 'App_Settings',
-    record: makeAppSetting('budget_allocations_json', JSON.stringify(proposals)),
-    keyColumn: 'key'
+  const result = await postCloudAction({
+    action: 'saveBudgetProposals',
+    proposals
   });
-  if (!settingsResult || !settingsResult.success) {
-    throw new Error(settingsResult && settingsResult.error
-      ? `The budget sheet was updated, but its compatibility setting could not be saved: ${settingsResult.error}`
-      : 'The budget sheet was updated, but its compatibility setting could not be saved.');
+  if (!result || !result.success) {
+    throw new Error(result && result.error ? result.error : 'The backend did not confirm the budget save.');
   }
 }
 

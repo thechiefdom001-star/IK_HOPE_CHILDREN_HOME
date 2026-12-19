@@ -107,7 +107,7 @@ function getOrphanageName() {
  */
 const SCHEMAS = {
   "Users":            ["email", "passwordHash", "role", "fullName", "createdDate"],
-  "Children":         ["id", "name", "age", "gender", "entryDate", "guardianName", "guardianPhone", "roomNumber", "bedNumber", "status", "portraitUrl"],
+  "Children":         ["id", "name", "age", "gender", "entryDate", "guardianName", "guardianPhone", "roomNumber", "bedNumber", "status", "portraitUrl", "sleepingInSchool", "schoolStatus"],
   "Rooms":            ["roomNumber", "capacity", "occupancy", "genderType", "notes"],
   "Food_Inventory":   ["id", "itemName", "category", "stockIn", "stockOut", "currentStock", "unit", "expiryDate", "wastage", "notes"],
   "Daily_Meals":      ["id", "date", "mealType", "plannedItems", "calories", "proteins", "carbs", "fats", "costPerChild", "notes"],
@@ -234,6 +234,7 @@ function doPost(e) {
 
       // ── CRUD ──────────────────────────────────────────────
       case "saveRecord":      response = saveRecord(ss, body); break;
+      case "saveBudgetProposals": response = saveBudgetProposals(ss, body.proposals); break;
       case "deleteRecord":    response = deleteRecord(ss, body); break;
       case "bulkSave":        response = bulkSave(ss, body); break;
 
@@ -297,6 +298,75 @@ function runSetup(ss) {
   });
 }
 
+function findChildBedConflict(allValues, headers, record, currentId) {
+  const field = (item, names) => {
+    for (const name of names) {
+      const actual = Object.keys(item).find(key => key.toLowerCase() === name.toLowerCase());
+      if (actual && item[actual] !== "" && item[actual] !== null && item[actual] !== undefined) return item[actual];
+    }
+    return "";
+  };
+  const room = String(field(record, ["roomNumber", "RoomID", "RoomNumber"])).trim().toLowerCase();
+  const bed = String(field(record, ["bedNumber", "BedNumber"])).trim().toLowerCase();
+  const sleepingValue = field(record, ["sleepingInSchool", "SleepingInSchool", "sleepingAtHome"]);
+  const sleeping = sleepingValue === "" || !["false", "no", "0"].includes(String(sleepingValue).toLowerCase());
+  if (!room || !bed || !sleeping || String(field(record, ["status", "Status"])).toLowerCase() === "discharged") return "";
+
+  const keyIndex = headers.findIndex(header => header.toLowerCase() === "id");
+  const roomIndex = headers.findIndex(header => ["roomnumber", "roomid"].includes(header.toLowerCase()));
+  const bedIndex = headers.findIndex(header => header.toLowerCase() === "bednumber");
+  const statusIndex = headers.findIndex(header => header.toLowerCase() === "status");
+  const sleepingIndex = headers.findIndex(header => ["sleepinginschool", "sleepingathome"].includes(header.toLowerCase()));
+  for (let i = 1; i < allValues.length; i++) {
+    const row = allValues[i];
+    if (keyIndex >= 0 && String(row[keyIndex]) === String(currentId)) continue;
+    if (statusIndex >= 0 && String(row[statusIndex]).toLowerCase() === "discharged") continue;
+    const assignedSleeping = sleepingIndex < 0 || row[sleepingIndex] === "" ||
+      !["false", "no", "0"].includes(String(row[sleepingIndex]).toLowerCase());
+    if (!assignedSleeping) continue;
+    if (roomIndex >= 0 && bedIndex >= 0 &&
+        String(row[roomIndex]).trim().toLowerCase() === room &&
+        String(row[bedIndex]).trim().toLowerCase() === bed) {
+      return "That room and bed are already assigned to another child.";
+    }
+  }
+  return "";
+}
+
+function saveBudgetProposals(ss, proposals) {
+  if (!Array.isArray(proposals)) return err("saveBudgetProposals requires a proposals array.");
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sheetsMap = buildSheetsMap(ss);
+    const sheet = getOrCreateSheet(ss, "Budget_Proposals", sheetsMap);
+    const headers = ensureSheetSchemaHeaders(sheet, "Budget_Proposals");
+    const lastRow = sheet.getLastRow();
+    if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).clearContent();
+    if (proposals.length) {
+      const rows = proposals.map(proposal => headers.map(header => {
+        const key = Object.keys(proposal || {}).find(name => name.toLowerCase() === header.toLowerCase());
+        return key ? proposal[key] : "";
+      }));
+      sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+    }
+    const settingResult = saveRecord(ss, {
+      sheetName: "App_Settings",
+      keyColumn: "key",
+      record: {
+        key: "budget_allocations_json",
+        value: JSON.stringify(proposals)
+      }
+    });
+    if (!settingResult || !settingResult.success) return settingResult || err("Could not save budget compatibility data.");
+    evictCache("Budget_Proposals");
+    evictCache("App_Settings");
+    return ok({ savedCount: proposals.length });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ─────────────────────────────────────────────────────────────
 //  READ OPERATIONS
 // ─────────────────────────────────────────────────────────────
@@ -330,6 +400,15 @@ function readAllSheets(ss, bypassCache) {
 function readOneSheet(ss, sheetName, bypassCache) {
   if (!SCHEMAS[sheetName]) {
     return err("Unknown sheet: " + sheetName);
+  }
+  if (sheetName === "Children" && !childLockHeld) {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      return saveRecord(ss, body, true);
+    } finally {
+      lock.releaseLock();
+    }
   }
 
   // Try cache
@@ -622,7 +701,7 @@ function ensureSheetSchemaHeaders(sheet, sheetName) {
   return headers;
 }
 
-function saveRecord(ss, body) {
+function saveRecord(ss, body, childLockHeld) {
   const sheetName = body.sheetName;
   const record    = body.record;
 
@@ -631,6 +710,15 @@ function saveRecord(ss, body) {
   }
   if (!SCHEMAS[sheetName]) {
     return err("Unknown sheet: " + sheetName);
+  }
+  if (sheetName === "Children" && !childLockHeld) {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      return saveRecord(ss, body, true);
+    } finally {
+      lock.releaseLock();
+    }
   }
 
   // Use the canonical primary key column from SCHEMAS/PRIMARY_KEYS
@@ -699,6 +787,11 @@ function saveRecord(ss, body) {
       rowAction = "update";
       break;
     }
+  }
+
+  if (sheetName === "Children") {
+    const bedConflict = findChildBedConflict(allValues, headers, record, keyValue);
+    if (bedConflict) return err(bedConflict);
   }
 
   if (rowAction === "update") {
