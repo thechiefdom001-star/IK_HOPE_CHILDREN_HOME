@@ -686,6 +686,10 @@ function ensureSheetSchemaHeaders(sheet, sheetName) {
     sheet.getRange(1, 1, 1, schemaHeaders.length).setValues([schemaHeaders]);
     return schemaHeaders.slice();
   }
+  if (!headers.some(function(header) { return String(header || "").trim(); })) {
+    sheet.getRange(1, 1, 1, schemaHeaders.length).setValues([schemaHeaders]);
+    return schemaHeaders.slice();
+  }
 
   const missing = schemaHeaders.filter(function(h) {
     return !headers.some(function(x) {

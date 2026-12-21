@@ -1614,7 +1614,10 @@ async function loadDatabase(options = {}) {
     }
   }
 
-  await fetchCloudDatabase({ silent });
+  await fetchCloudDatabase({
+    silent,
+    bypassCache: !!options.bypassCache || !!options.force
+  });
 
   if (!state.currentUser) {
     switchTab('dashboard');
@@ -2310,8 +2313,25 @@ function getChildView(child) {
     status: child.Status || child.status || 'Unknown',
     sleepingInSchool: child.SleepingInSchool ?? child.sleepingInSchool ?? child.sleepingAtHome,
     schoolStatus: child.SchoolStatus || child.schoolStatus || 'Active',
-    portraitUrl: child.PortraitUrl || child.Portrait || child.portraitUrl || child.portrait || ''
+    portraitUrl: getChildPortraitSource(child.PortraitUrl || child.Portrait || child.portraitUrl || child.portrait || '')
   };
+}
+
+function getChildPortraitSource(value) {
+  let source = String(value || '').trim();
+  const imageFormula = source.match(/^=IMAGE\(\s*"([^"]+)"/i);
+  if (imageFormula) source = imageFormula[1].trim();
+
+  if (/^https?:\/\/drive\.google\.com\//i.test(source)) {
+    const filePathId = source.match(/\/file\/d\/([^/?#]+)/i);
+    const queryId = source.match(/[?&]id=([^&#]+)/i);
+    const fileId = filePathId ? filePathId[1] : (queryId ? queryId[1] : '');
+    if (fileId) {
+      return `https://drive.google.com/uc?export=view&id=${encodeURIComponent(fileId)}`;
+    }
+  }
+
+  return source;
 }
 
 function childSleepsAtHome(child) {
@@ -2336,10 +2356,19 @@ function getRoomView(room) {
 
 function getPortraitThumbnail(child) {
   if (child.portraitUrl) {
-    return `<img src="${child.portraitUrl}" alt="Portrait of ${child.name}" class="child-portrait-thumb">`;
+    return `<img src="${escapeHtml(child.portraitUrl)}" alt="Portrait of ${escapeHtml(child.name)}" class="child-portrait-thumb">`;
   }
   const initials = (child.name || 'UN').substring(0, 2).toUpperCase();
   return `<div class="child-avatar-mini" style="width:46px;height:56px;border-radius:10px">${initials}</div>`;
+}
+
+function createPortraitFallback(name) {
+  const fallback = document.createElement('div');
+  fallback.className = 'child-avatar-mini';
+  fallback.style.cssText = 'width:46px;height:56px;border-radius:10px';
+  fallback.textContent = (name || 'UN').substring(0, 2).toUpperCase();
+  fallback.setAttribute('aria-label', 'Portrait unavailable');
+  return fallback;
 }
 
 function updateChildPortraitPreview(url) {
@@ -2366,9 +2395,52 @@ function handleChildPortraitChange(event) {
   }
 
   const reader = new FileReader();
+  reader.onerror = () => {
+    showToast('Could not read the selected portrait image.', 'danger');
+    event.target.value = '';
+  };
   reader.onload = () => {
-    state.pendingChildPortraitDataUrl = reader.result || '';
-    updateChildPortraitPreview(state.pendingChildPortraitDataUrl);
+    const source = typeof reader.result === 'string' ? reader.result : '';
+    const image = new Image();
+    image.onerror = () => {
+      showToast('The selected file is not a supported image.', 'warning');
+      event.target.value = '';
+    };
+    image.onload = () => {
+      const maxCellCharacters = 45000;
+      let scale = Math.min(1, 640 / image.naturalWidth, 640 / image.naturalHeight);
+      let quality = 0.82;
+      let compressed = '';
+
+      for (let attempt = 0; attempt < 14; attempt++) {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d');
+        if (!context) {
+          showToast('This browser could not process the portrait image.', 'danger');
+          return;
+        }
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        compressed = canvas.toDataURL('image/jpeg', quality);
+        if (compressed.length <= maxCellCharacters) break;
+
+        if (quality > 0.46) quality = Math.max(0.46, quality - 0.12);
+        else {
+          scale *= 0.8;
+          quality = 0.7;
+        }
+      }
+
+      if (!compressed || compressed.length > maxCellCharacters) {
+        showToast('Could not compress this portrait enough to store it in the sheet.', 'warning');
+        return;
+      }
+
+      state.pendingChildPortraitDataUrl = compressed;
+      updateChildPortraitPreview(compressed);
+    };
+    image.src = source;
   };
   reader.readAsDataURL(file);
 }
@@ -2690,6 +2762,12 @@ function renderHomeTab() {
         </div>
       </td>
     `;
+    const portraitImage = tr.querySelector('.child-portrait-thumb');
+    if (portraitImage) {
+      portraitImage.addEventListener('error', () => {
+        portraitImage.replaceWith(createPortraitFallback(child.name));
+      }, { once: true });
+    }
     fragment.appendChild(tr);
   });
   childrenList.appendChild(fragment);
@@ -2987,9 +3065,6 @@ async function saveChildSubmit() {
     GuardianContact: document.getElementById('child-form-phone').value,
     guardianPhone: document.getElementById('child-form-phone').value,
     PortraitUrl: portraitUrl,
-    Portrait: portraitUrl,
-    portraitUrl: portraitUrl,
-    portrait: portraitUrl,
     MedicalNotes: '',
     LastModified: new Date().toISOString()
   };

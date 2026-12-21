@@ -366,9 +366,16 @@ function saveBudgetProposals(ss, proposals) {
   const sheetName = 'Budget_Proposals';
   let sheet = ss.getSheetByName(sheetName);
   if (!sheet) sheet = createSheetWithHeaders(ss, sheetName);
-  let headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
   const expectedHeaders = ['id', 'category', 'amount', 'spent', 'period', 'notes', 'updatedAt'];
-  const missingHeaders = expectedHeaders.filter(header => !headers.includes(header));
+  const lastColumn = Math.max(sheet.getLastColumn(), 1);
+  let headers = sheet.getRange(1, 1, 1, lastColumn).getValues()[0];
+  if (!headers.some(header => String(header || '').trim())) {
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+    headers = expectedHeaders.slice();
+  }
+  const missingHeaders = expectedHeaders.filter(header =>
+    !headers.some(existing => String(existing || '').toLowerCase() === header.toLowerCase())
+  );
   if (missingHeaders.length) {
     sheet.getRange(1, headers.length + 1, 1, missingHeaders.length).setValues([missingHeaders]);
     headers = headers.concat(missingHeaders);
